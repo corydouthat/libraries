@@ -12,6 +12,8 @@
 
 #define _USE_MATH_DEFINES	// For PI definition
 #include <cmath>
+// Note: math.h is needed to ensure GCC's libstdc++ uses the same float overloads as other platforms
+#include <math.h>			// Float overloads (sqrt(float), cos(float) ...) at global scope
 #include <cstring>
 
 template <typename T>
