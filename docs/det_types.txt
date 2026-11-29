@@ -1,11 +1,62 @@
 det_types - results (running record; each section is the latest state)
 ====================================================================================================================
-Files: src/det_types.hpp (dfloat, ddouble, traits, maths overloads, self-test), tests/test_det_types.cpp.
+Files: src/det_types.hpp (dfloat, ddouble, traits, maths overloads, self-test), tests/test_det_types.cpp,
+tools/det_math_xbuild.sh OUT_DIR test_det_types (the compiler matrix), tools/run_on_phone.sh (arm64 builds on a phone).
 Kernels and their own results: src/det_math.hpp, docs/det_math_results.txt.
 
 STATUS
   DONE:      1) types, operators, conversions, traits, numeric_limits, operator self-test, tests
              2) maths overloads (ours + exact system wrappers, constexpr versions of the exact ones), tests
              3) Vec / Mat / Quat / math_misc with d-types (changes to vec.hpp, mat.hpp, quat.hpp), tests, fingerprint
-  NOT DONE:  4) cross-compiler fingerprints and contraction
-             findings; 5) benchmark; 6) full docs, Windows notes; phone
+             4) compiler matrix (fingerprints) and contraction findings, with assembly
+  NOT DONE:  5) benchmark; 6) full docs, Windows notes; phone (no adb device listed - nothing ran on arm64)
+
+FINGERPRINTS (tools/det_math_xbuild.sh OUT test_det_types; test_det_types' hash of the exact bits of 283 results of
+Vec2 / Vec3 / Vec4 / Mat2 / Mat3 / Mat4 / Quat / math_misc members on dfloat and on ddouble)
+  Expected: dfloat 2ac1ac96d6892405, ddouble 17f039d102384916
+  build                                            flags                                         result
+  gcc 16 (glibc, libstdc++)                        -O0 / -O2 / -O3 -ffp-contract=off             SAME, PASSED
+  gcc                                              -O3 -mfma / -march=native -ffp-contract=off   SAME, PASSED
+  gcc  WITHOUT -ffp-contract=off (default =fast)   -O0, -O2, -O3 -mfma, -O3 -march=native        SAME, PASSED (*)
+  gcc                                              -O3 -march=native -ffp-contract=on / =fast    SAME, PASSED (*)
+  clang 21 NDK, x86-64 glibc                       -O0 / -O3 -ffp-contract=off, -O3 -mfma =off   SAME, PASSED
+  clang x86-64 glibc  default contraction (on)     -O3 -mfma, -O3 -march=native                  SAME, PASSED (*)
+  clang x86-64 glibc  -ffp-contract=fast-honor-pragmas  -O3 -march=native                        SAME, PASSED (*)
+  clang x86-64 glibc  -ffp-contract=fast           -O3 -mfma                                     DIFFERENT (both),
+       self-test FAIL (types and kernels) - the one unprotected mode; DetTypesSelfTest() catches it
+  clang 21, x86-64 bionic + libc++ (static)        -O0 / -O3 =off, -O3 -march=native (=off, default) SAME, PASSED
+  clang 21, arm64 bionic (phone)                   -O0 / -O3 =off, -O3 default, -O3 =fast        NOT RUN (no device;
+       built by the matrix, run with tools/run_on_phone.sh SERIAL OUT)
+  (*) these builds contract plain float / double: the test detects it and skips the 6 checks that compare with plain
+      float code ("[skip] ..."); the d-type fingerprints and both self-tests are unaffected.
+  The float / double instantiations of the same members differ from the d-types by up to 6e-8 (clang glibc) / 9e-8
+  (bionic) relative - the platform's functions; with GCC + glibc they happen to be identical on these 283 results.
+
+CONTRACTION - can the types stop a * b + c being fused without a compiler flag? Tested, per compiler:
+  clang (all targets): YES in its default mode. clang fuses only inside one source expression (-ffp-contract=on);
+    a d-type's * and + are separate functions, so their fmul / fadd never carry the 'contract' flag and are not fused
+    after inlining - not in scalar code, not when vectorised. Each operator also has #pragma clang fp contract(off),
+    which covers -ffp-contract=fast-honor-pragmas. NOT with -ffp-contract=fast: clang then ignores the pragma and
+    fuses after inlining (self-test FAIL). arm64 assembly (clang 21, --target=aarch64-linux-android28 -O3) of
+      dfloat f(dfloat a, dfloat b, dfloat c) { return a * b + c; }   and the plain   float g(float, float, float):
+      default / =on / =off / =fast-honor-pragmas:   f: fmul s0, s0, s1 ; fadd s0, s0, s2      g: fmadd s0, s0, s1, s2
+      -ffp-contract=fast:                           f: fmadd s0, s0, s1, s2                   g: fmadd
+      (=off: g is fmul + fadd too.) The same for ddouble (d registers), Vec2<dfloat> dot and cross products, and a
+      vectorised loop y[i] = k * x[i] + y[i] on dfloat (fmul v.4s + fadd v.4s, no fmla) in every mode but =fast.
+  GCC: YES, but slow without the flag. GCC contracts across statements by default (-ffp-contract=fast) after
+    inlining, so an operator cannot protect itself once inlined. The header compiles its operators and functions with
+    #pragma GCC optimize("fp-contract=off"); GCC refuses to inline a function with other fp-contract options into the
+    caller, so without the flag every d-type operator is a call (exact, slow); with -ffp-contract=off it is inlined
+    and vectorised like float. x86-64 GCC 16 -O3 -march=native, the same f:
+      default (=fast):     call operator* ; jmp operator+  (no vfmadd anywhere in the d-type code)
+      -ffp-contract=off:   vmulss ; vaddss ; ret           (the loop: vmulps + vaddps)
+    Tried and rejected: __builtin_assoc_barrier (GCC 12+) on each product - inlined and exact in scalar code, but GCC's
+    SLP vectoriser packed Mat3::rot(theta, axis)'s products into vectors and fused them (vfmadd132ps / vfmsub132ps at
+    -O3 -mfma): 3 results differed. always_inline: overrides GCC's option check, the caller then fuses - not used on
+    GCC. An empty asm on every product ("+w" / "+x") stops every compiler (checked on arm64 with clang =fast) but is
+    per-architecture and blocks vectorisation and constant folding: not used.
+  MSVC: not run here. /fp:precise (the default) does not contract in Visual Studio 2022; det_math.hpp's
+    #pragma fp_contract(off) stays in force for the rest of the translation unit; /fp:fast is refused (#error).
+  So: the flag -ffp-contract=off stays a requirement on GCC (for speed; results are exact either way) and on clang
+  if anyone passes -ffp-contract=fast; DetTypesSelfTest() (and DetMathSelfTest()) at start-up is the guard. Plain
+  float / double code is not protected by any of this.
