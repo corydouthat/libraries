@@ -201,10 +201,12 @@ def Remez(g, w, a, b, n, iters=12, grid=None):
 
 # Max of |w (g - P)| over a dense grid with coefficients rounded to doubles (fixed: a list of exact leading terms
 # is part of g already, so only the fitted coefficients are rounded here)
-def MaxErr(g, w, a, b, coeffs, grid=3000):
+def MaxErr(g, w, a, b, coeffs, grid=3000, c0=None):
 	a = D(a)
 	b = D(b)
 	cd = [D(float(v)) for v in coeffs]
+	if c0 is not None:
+		cd[0] = c0
 	mx = D(0)
 	for i in range(grid):
 		x = a + (b - a) * i / (grid - 1)
@@ -322,7 +324,7 @@ POLYS = [
 	("ASIN_D", GAsin, WAsin, 0, D("0.25"), 12, "asin(t) = t + t^3 R(t^2), |t| <= 1/2"),
 	("EXP_D", GExp, WExp, -LN2_32, LN2_32, 5, "exp(r) = 1 + r + r^2 E(r), |r| <= ln2 / 32"),
 	("EXP_F", GExp, WExp, -LN2_32, LN2_32, 3, "float: exp(r) = 1 + r + r^2 E(r)"),
-	("LOG_D", GLog5, WLog5, 0, LOG_S * LOG_S, 6, "2 atanh(s) = 2s + 2s^3 / 3 + s^5 L(s^2), |s| <= 3 - 2 sqrt(2)"),
+	("LOG_D", GLog5, WLog5, 0, LOG_S * LOG_S, 8, "2 atanh(s) = 2s + 2s^3 / 3 + s^5 L(s^2), |s| <= 3 - 2 sqrt(2) (L[0] also as hi + lo)"),
 	("LOG_F", GLog3, WLog3, 0, LOG_S * LOG_S, 5, "float: 2 atanh(s) = 2s + s^3 L(s^2)"),
 	("CBRT", lambda m: Cbrt(m), lambda m: 1 / Cbrt(m), 1, 2, 4, "initial guess cbrt(m), 1 <= m <= 2 (relative)"),
 ]
@@ -440,10 +442,12 @@ def Generate(report):
 		cd = [ToDouble(F(v)) for v in c]
 		line = "// %s: minimax (Remez), degree %d" % (comment, n)
 		if report:
-			me = MaxErr(g, w, a, b, cd)
+			me = MaxErr(g, w, a, b, cd, c0=c[0] if name == "LOG_D" else None)
 			line += "; max relative error 2^%.1f (of g: 2^%.1f)" % (Log2(me), Log2(E))
 		out.append(line)
 		out.append("inline constexpr double DET_%s[%d] = { %s };" % (name, n + 1, ", ".join(Hex(v) for v in cd)))
+		if name == "LOG_D":
+			out.append(Line("DET_LOG_D0_LO", ToDouble(F(c[0]) - cd[0]), "DET_LOG_D[0] + this: L[0] to 106 bits"))
 	return out
 
 BEGIN = "// BEGIN GENERATED (tools/det_math_gen.py)"

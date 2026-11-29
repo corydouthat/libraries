@@ -1,13 +1,60 @@
-det_math - results (running record; newest state of each section)
+det_math - results (running record; each section is the latest state)
 ====================================================================================================================
-src/det_math.hpp (provisional names DetSin ...), tests/test_det_math.cpp, tools/det_math_gen.py (constants).
+Files: src/det_math.hpp (the functions; provisional names DetSin ...), tests/test_det_math.cpp (specials, identities,
+self-test, fingerprints, --accuracy, --exhaustive), tools/det_math_gen.py (every constant and coefficient),
+tools/det_math_expected.py (writes the fingerprints into the test), tools/det_math_xbuild.sh (the compiler matrix),
+tools/run_on_phone.sh (the arm64 builds on an Android phone).
 
 STATUS
-  done:     float DetSin / DetCos / DetSinCos / DetTan; test harness (specials, identities, fingerprint, accuracy)
-  not yet:  float atan / atan2 / asin / acos / exp / log / pow / cbrt; all double functions; cross-compiler
-            fingerprints; benchmarks; whole-simulation timing
+  done:     all functions, float and double: DetSin DetCos DetSinCos DetTan DetAtan DetAtan2 DetAsin DetAcos DetExp
+            DetLog DetPow DetCbrt; constexpr (static_assert table); DetMathSelfTest(); tests; compiler matrix on x86-64
+  not yet:  phone (no adb device listed); exhaustive float run; benchmarks; whole-simulation timing
 
-ACCURACY (float vs the C library's double function, ambiguous cases decided by __float128)
-  sin       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
-  cos       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
-  tan       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
+ACCURACY (tests/test_det_math.cpp --accuracy, GCC 16 -O2, x86-64)
+  Reference: float - the C library's (glibc 2.42) double function of the float input, rounded to float; where that
+  double is within 2 double ulp of a float rounding boundary the __float128 (libquadmath) value decides. double -
+  libquadmath (113-bit significand, ~1 quad ulp): 60 bits beyond double, so the measured ulp error is exact to ~2^-55
+  and "correctly rounded" is decided exactly except in cases closer than 2^-112 to a midpoint.
+  Sweeps (5x the fingerprint sweeps): uniform [-pi, pi], [-100, 100]; log-uniform magnitudes; near multiples of pi/4
+  (|k| < 10^6, +-4 ulp); random bit patterns; subnormals; near 1; [-1, 1]; exp's whole range; Payne-Hanek range
+  (2^19 .. 2^1023); atan2: disc, log-log (2^-60..2^60 and the whole range), near diagonals / axes; pow: x in (0, 10]
+  y in [-10, 10], x near 1 with large y, results up to overflow / underflow, negative x with integer y, small
+  integers, random bits.
+
+  function   float: max ulp  correctly rounded      double: max ulp  correctly rounded   (points)
+  sin        0.500           100 %                  0.808            98.21 %             2.85 M
+  cos        0.500           100 %                  0.840            98.31 %             2.85 M
+  sincos     0.500           100 %                  0.835            98.35 %             0.85 M
+  tan        0.500           100 %                  0.709            97.82 %             2.85 M
+  atan       0.500           100 %                  0.544            99.934 %            3.5 M
+  atan2      0.500           100 %                  0.576            99.936 %            3.5 M
+  asin       0.500           100 %                  0.628            99.28 %             3.0 M
+  acos       0.500           100 %                  0.631            99.66 %             3.0 M
+  exp        0.500           100 %                  0.747 (*)        99.560 %            3.0 M
+  log        0.500           100 %                  0.500            99.99991 %          3.5 M
+  pow        0.500           99.9958 % (152 not)    0.745 (*)        99.487 %            3.6 M
+  cbrt       0.500           100 %                  0.500            100 %               2.5 M
+  (*) the worst cases are subnormal results (the result rounded twice: to 53 bits, then to the subnormal's
+  precision); below 1 ulp still.
+  Float: computed in double (relative error 2^-45 .. 2^-60 before the one rounding), so non-correctly-rounded results
+  are rare: none seen in the sweeps except powf (152 of 3.6 M, all within 0.5 + 2^-20 ulp).
+  Double: sin / cos / sincos have the largest error (0.84): the polynomial tail r^3 S(r^2) is evaluated in double
+  (~0.3 ulp) plus the final rounding; tan uses a more accurate kernel (leading terms as double-doubles) and a corrected
+  division. Huge arguments are exact to ~2^-66 relative (Payne-Hanek, 128-bit fraction).
+
+FINGERPRINTS (tools/det_math_xbuild.sh: test_det_math's hash of every function's output bits over fixed sweeps,
+26 per-function hashes + ALL; the inputs are made from integers so they are the same everywhere)
+  Expected ALL: float 899a184ab63d4cb8, double 2e7ac1240cce93fb (per function: tests/test_det_math.cpp EXPECTED)
+  build                                            flags                                         result
+  gcc 16 (glibc, libstdc++)                        -O0 / -O2 / -O3 -ffp-contract=off             SAME (all 26)
+  gcc                                              -O3 -mfma -ffp-contract=off                   SAME
+  gcc                                              -O3 -march=native (FMA, AVX2) -ffp-contract=off  SAME
+  gcc  WITHOUT -ffp-contract=off                   -O2; -O3 -mfma; -march=native -ffp-contract=fast  SAME (the
+       header's #pragma GCC optimize("fp-contract=off") holds; the test's own code had 14 vfmadd, the kernels none)
+  clang 21 NDK, x86-64 glibc                       -O0 / -O3 -ffp-contract=off                   SAME
+  clang x86-64 glibc                               -O3 -mfma -ffp-contract=off                   SAME
+  clang x86-64 glibc  default contraction (on)     -O3 -mfma                                     SAME (pragma)
+  clang x86-64 glibc  -ffp-contract=fast           -O3 -mfma                                     DIFFERENT: 11 of 26
+       (all double), self-test FAIL - clang ignores the pragma under =fast; DetMathSelfTest() catches it
+  clang 21, x86-64 bionic + libc++ (static)        -O0 / -O3 -ffp-contract=off, -O3 -march=native SAME
+  clang 21, arm64 bionic (phone)                   -O0 / -O3 (=off, default, =fast)              NOT RUN (no device)

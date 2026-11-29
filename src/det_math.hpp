@@ -155,8 +155,9 @@ inline constexpr double DET_ASIN_D[13] = { 0x1.5555555555556p-3, 0x1.3333333332e
 inline constexpr double DET_EXP_D[6] = { 0x1.0000000000001p-1, 0x1.5555555555552p-3, 0x1.55555554e9470p-5, 0x1.111111114bc10p-7, 0x1.6c17ed4c59c07p-10, 0x1.a01a5a7f074ebp-13 };
 // float: exp(r) = 1 + r + r^2 E(r): minimax (Remez), degree 3; max relative error 2^-45.6 (of g: 2^-33.6)
 inline constexpr double DET_EXP_F[4] = { 0x1.ffffffff57e02p-2, 0x1.55555555e35d9p-3, 0x1.5556b334e236bp-5, 0x1.111154c77b129p-7 };
-// 2 atanh(s) = 2s + 2s^3 / 3 + s^5 L(s^2), |s| <= 3 - 2 sqrt(2): minimax (Remez), degree 6; max relative error 2^-62.7 (of g: 2^-50.4)
-inline constexpr double DET_LOG_D[7] = { 0x1.999999999999ep-2, 0x1.249249248e519p-2, 0x1.c71c71d7ec841p-3, 0x1.745d09ee0508dp-3, 0x1.3b18b981f8efcp-3, 0x1.10189e056921bp-3, 0x1.087935fa6af4ap-3 };
+// 2 atanh(s) = 2s + 2s^3 / 3 + s^5 L(s^2), |s| <= 3 - 2 sqrt(2) (L[0] also as hi + lo): minimax (Remez), degree 8; max relative error 2^-74.5 (of g: 2^-64.8)
+inline constexpr double DET_LOG_D[9] = { 0x1.999999999999ap-2, 0x1.2492492492491p-2, 0x1.c71c71c71cfdcp-3, 0x1.745d1745132c9p-3, 0x1.3b13b1bc8bb9dp-3, 0x1.1110dfa73d0e9p-3, 0x1.e1f7fc29cd708p-4, 0x1.ac4a68ad8d51bp-4, 0x1.b8d536a2717aap-4 };
+inline constexpr double DET_LOG_D0_LO = -0x1.995e9b7039a49p-56;	// DET_LOG_D[0] + this: L[0] to 106 bits
 // float: 2 atanh(s) = 2s + s^3 L(s^2): minimax (Remez), degree 5; max relative error 2^-50.4 (of g: 2^-43.7)
 inline constexpr double DET_LOG_F[6] = { 0x1.55555555553b7p-1, 0x1.9999999b87effp-2, 0x1.2492462967f16p-2, 0x1.c71fce0338682p-3, 0x1.7382aec0c5363p-3, 0x1.546c986be6e2cp-3 };
 // initial guess cbrt(m), 1 <= m <= 2 (relative): minimax (Remez), degree 4; max relative error 2^-16.7 (of g: 2^-16.7)
@@ -264,6 +265,19 @@ constexpr double DetPoly(const double (&c)[N], double z)
 	double s = c[N - 1];
 
 	for (int i = N - 2; i >= 0; i--)
+		s = s * z + c[i];
+
+	return s;
+}
+
+// The same polynomial without its first coefficient, divided by z: c[1] + c[2] z + ... + c[N - 1] z^(N - 2)
+template <int N>
+constexpr double DetPolyFrom1(const double (&c)[N], double z)
+{
+	DET_MATH_STRICT
+	double s = c[N - 1];
+
+	for (int i = N - 2; i >= 1; i--)
 		s = s * z + c[i];
 
 	return s;
@@ -559,24 +573,857 @@ constexpr float DetTan(float x)
 	return (float)((q & 1) ? -pc / ps : ps / pc);
 }
 
-// DET_MATH_PART2
+// -- sin, cos, tan: double -----------------------------------------------------------------------------------------------
+// Reduced to r_hi + r_lo (|r| <= pi/4); sin(r_hi + r_lo) = sin(r_hi) + r_lo cos(r_hi), cos(r_hi + r_lo) =
+// cos(r_hi) - r_lo sin(r_hi); 1 - r^2/2 is kept exact with Fast2Sum. Minimax polynomials (2^-55.5 sin, 2^-59.5 cos).
+
+// sin and cos of r_hi + r_lo: each as a head and a tail (s_hi + s_lo, c_hi + c_lo)
+constexpr void DetSinCosKernel(double r, double r_lo, double* s_hi, double* s_lo, double* c_hi, double* c_lo)
+{
+	DET_MATH_STRICT
+	double z, ze, hz, w;
+
+	DetTwoProd(r, r, &z, &ze);				// r^2 exactly: cos's 1 - r^2/2 is then exact as w + ((1 - w) - hz) - ze/2
+	hz = 0.5 * z;
+	w = 1.0 - hz;
+	*s_hi = r;
+	*s_lo = (r * z) * DetPoly(DET_SIN_D, z) + r_lo * w;
+	*c_hi = w;
+	*c_lo = (((1.0 - w) - hz) - 0.5 * ze) + ((z * z) * DetPoly(DET_COS_D, z) - r * r_lo);
+}
+
+constexpr void DetSinCos(double x, double* s, double* c)
+{
+	DET_MATH_STRICT
+	double r, r_lo, sh, sl, ch, cl;
+	int q;
+
+	if (DetIsNan(x) || DetIsInf(x))
+	{
+		*s = DetNanD();
+		*c = DetNanD();
+		return;
+	}
+	if (DetAbs(x) < DET_TINY_TRIG)
+	{
+		*s = x;
+		*c = 1.0;
+		return;
+	}
+	q = DetReduce(x, &r, &r_lo);
+	DetSinCosKernel(r, r_lo, &sh, &sl, &ch, &cl);
+	DetQuadrant(q, sh + sl, ch + cl, s, c);
+}
+
+constexpr double DetSin(double x)
+{
+	double s, c;
+
+	DetSinCos(x, &s, &c);
+	return s;
+}
+
+constexpr double DetCos(double x)
+{
+	double s, c;
+
+	DetSinCos(x, &s, &c);
+	return c;
+}
+
+// sin and cos of r_hi + r_lo for tan: as DetSinCosKernel, with the polynomials' first terms (c0 r^3, c0' r^4) as
+// double-doubles too, so each of sin and cos is good to ~2^-60 before the division
+constexpr void DetSinCosKernelAcc(double r, double r_lo, double* s_hi, double* s_lo, double* c_hi, double* c_lo)
+{
+	DET_MATH_STRICT
+	double z, ze, hz, w, a, ae, b, be, sh, sl, z2, z2e;
+
+	DetTwoProd(r, r, &z, &ze);
+	hz = 0.5 * z;
+	w = 1.0 - hz;
+	// sin: r + c0 r^3 + r^5 S'(z) + r_lo w
+	DetTwoProd(r, z, &a, &ae);
+	ae = ae + r * ze;
+	DetTwoProd(a, DET_SIN_D[0], &b, &be);
+	be = be + ae * DET_SIN_D[0];
+	DetFastTwoSum(r, b, &sh, &sl);
+	*s_hi = sh;
+	*s_lo = sl + (be + ((a * z) * DetPolyFrom1(DET_SIN_D, z) + r_lo * w));
+	// cos: w + ((1 - w) - hz - ze/2) + c0' z^2 + z^3 C'(z) - r r_lo
+	DetTwoProd(z, z, &z2, &z2e);
+	z2e = z2e + 2.0 * z * ze;
+	DetTwoProd(z2, DET_COS_D[0], &b, &be);
+	be = be + z2e * DET_COS_D[0];
+	DetFastTwoSum(w, b, &sh, &sl);
+	*c_hi = sh;
+	*c_lo = sl + ((((1.0 - w) - hz) - 0.5 * ze) + (be + ((z2 * z) * DetPolyFrom1(DET_COS_D, z) - r * r_lo)));
+}
+
+// tan = sin / cos (odd quadrants: -cos / sin), the quotient corrected with its exact remainder (Dekker's product)
+constexpr double DetTan(double x)
+{
+	DET_MATH_STRICT
+	double r, r_lo, sh, sl, ch, cl, nh, nl, dh, dl, t, p, pe, t_lo;
+	int q;
+
+	if (DetIsNan(x) || DetIsInf(x))
+		return DetNanD();
+	if (DetAbs(x) < DET_TINY_TRIG)
+		return x;
+	q = DetReduce(x, &r, &r_lo);
+	DetSinCosKernelAcc(r, r_lo, &sh, &sl, &ch, &cl);
+	if (q & 1)
+	{
+		DetFastTwoSum(-ch, -cl, &nh, &nl);
+		DetFastTwoSum(sh, sl, &dh, &dl);
+	}
+	else
+	{
+		DetFastTwoSum(sh, sl, &nh, &nl);
+		DetFastTwoSum(ch, cl, &dh, &dl);
+	}
+	t = nh / dh;
+	DetTwoProd(t, dh, &p, &pe);
+	t_lo = ((((nh - p) - pe) + nl) - t * dl) / dh;
+
+	return t + t_lo;
+}
+
+// -- atan2, atan ---------------------------------------------------------------------------------------------------------
+// Octant fold: a = min(|x|, |y|), b = max, atan(a / b) in [0, pi/4]; then the reduction atan(t) = atan(c) +
+// atan((t - c) / (1 + t c)) with c = 0, tan(pi/8) or 1, chosen so |u| <= tan(pi/16), computed as
+// u = (a - c b) / (b + c a) - one division. Minimax polynomial on |u| <= tan(pi/16). The octant's constant and
+// atan(c) are one table entry (DET_ATAN_K: C + s atan(c_k)); result = K + s atan(u), then y's sign.
+
+// Special cases of atan2 (C Annex F); true if handled (result in r)
+template <typename T>
+constexpr bool DetAtan2Special(T y, T x, T pi, T pio2, T pio4, T* r)
+{
+	T ay = DetAbs(y), ax = DetAbs(x);
+	bool neg_y = DetSignBit(y), neg_x = DetSignBit(x);
+	T v;
+
+	if (ay == (T)0)
+		v = neg_x ? pi : (T)0;
+	else if (ax == (T)0)
+		v = pio2;
+	else if (DetIsInf(ax))
+		v = DetIsInf(ay) ? (neg_x ? (T)3 * pio4 : pio4) : (neg_x ? pi : (T)0);
+	else if (DetIsInf(ay))
+		v = pio2;
+	else
+		return false;
+	*r = neg_y ? -v : v;
+
+	return true;
+}
+
+constexpr float DetAtan2(float y, float x)
+{
+	DET_MATH_STRICT
+	double a, b, c, u, z, t, res;
+	int o, k;
+	float sp;
+
+	if (DetIsNan(x) || DetIsNan(y))
+		return DetNanF();
+	if (DetAtan2Special(y, x, (float)DET_PI_HI, (float)DET_PIO2_HI, (float)DET_PIO4_HI, &sp))
+		return sp;
+	// Float range in double: no overflow, underflow or scaling to worry about
+	a = DetAbs((double)y);
+	b = DetAbs((double)x);
+	o = DetSignBit(x) ? 2 : 0;
+	if (a > b)
+	{
+		t = a;
+		a = b;
+		b = t;
+		o |= 1;
+	}
+	k = (a > DET_TAN_PI16 * b ? 1 : 0) + (a > DET_TAN_3PI16 * b ? 1 : 0);
+	c = k == 0 ? 0.0 : k == 1 ? DET_TAN_PI8 : 1.0;
+	u = (a - c * b) / (b + c * a);
+	z = u * u;
+	t = u + (u * z) * DetPoly(DET_ATAN_F, z);
+	res = DET_ATAN_K_HI[o * 3 + k] + DET_ATAN_S[o] * t;
+
+	return (float)(DetSignBit(y) ? -res : res);
+}
+
+constexpr double DetAtan2(double y, double x)
+{
+	DET_MATH_STRICT
+	double a, b, c, t, u, u_lo, z, tail, p, pe, n, ne, d, de, h, he, res;
+	int o, k;
+
+	if (DetIsNan(x) || DetIsNan(y))
+		return DetNanD();
+	if (DetAtan2Special(y, x, DET_PI_HI, DET_PIO2_HI, DET_PIO4_HI, &res))
+		return res;
+	a = DetAbs(y);
+	b = DetAbs(x);
+	o = DetSignBit(x) ? 2 : 0;
+	if (a > b)
+	{
+		t = a;
+		a = b;
+		b = t;
+		o |= 1;
+	}
+	if (a <= 0x1p-28 * b)
+	{
+		// Tiny ratio: atan(t) = t correctly rounded (t^3/3 < 2^-56 t)
+		k = 0;
+		u = a / b;
+		u_lo = 0.0;
+		tail = 0.0;
+	}
+	else
+	{
+		// Scale into a safe range for Dekker's products (exact: powers of two, a >= 2^-28 b)
+		if (b > 0x1p500)
+		{
+			a = a * 0x1p-600;
+			b = b * 0x1p-600;
+		}
+		else if (b < 0x1p-500)
+		{
+			a = a * 0x1p600;
+			b = b * 0x1p600;
+		}
+		k = (a > DET_TAN_PI16 * b ? 1 : 0) + (a > DET_TAN_3PI16 * b ? 1 : 0);
+		c = k == 0 ? 0.0 : k == 1 ? DET_TAN_PI8 : 1.0;
+		// Numerator a - c b and denominator b + c a as double-doubles
+		DetTwoProd(c, b, &p, &pe);
+		DetTwoSum(a, -p, &n, &ne);
+		ne = ne - pe;
+		DetTwoProd(c, a, &p, &pe);
+		DetTwoSum(b, p, &d, &de);
+		de = de + pe;
+		// u = n / d with its correction from the exact remainder
+		u = n / d;
+		DetTwoProd(u, d, &p, &pe);
+		u_lo = ((((n - p) - pe) + ne) - u * de) / d;
+		z = u * u;
+		tail = (u * z) * DetPoly(DET_ATAN_D, z);
+	}
+	DetTwoSum(DET_ATAN_K_HI[o * 3 + k], DET_ATAN_S[o] * u, &h, &he);
+	res = h + (he + (DET_ATAN_K_LO[o * 3 + k] + DET_ATAN_S[o] * (u_lo + tail)));
+
+	return DetSignBit(y) ? -res : res;
+}
+
+// atan(x) = atan2(x, 1)
+constexpr float DetAtan(float x)
+{
+	return DetAtan2(x, 1.0f);
+}
+
+constexpr double DetAtan(double x)
+{
+	return DetAtan2(x, 1.0);
+}
+
+// -- asin, acos ----------------------------------------------------------------------------------------------------------
+// |x| <= 1/2: asin(x) = x + x^3 R(x^2) (minimax). |x| > 1/2: the half-angle identity asin(x) = pi/2 - 2 asin(s),
+// s = sqrt((1 - |x|) / 2) <= 1/2, with s's rounding error recovered exactly (s_lo = (w - s^2) / 2s, Dekker's product).
+// acos from the same pieces: pi/2 - asin(x), 2 asin(s), pi - 2 asin(s). Float: the double functions, rounded once.
+
+// asin(s) - s for s = sqrt(w) as s + s_lo; also returns s, s_lo
+constexpr double DetAsinHalf(double w, double* s, double* s_lo)
+{
+	DET_MATH_STRICT
+	double r, p, pe;
+
+	r = DetSqrt(w);
+	DetTwoProd(r, r, &p, &pe);
+	*s = r;
+	*s_lo = ((w - p) - pe) / (r + r);
+
+	return (r * w) * DetPoly(DET_ASIN_D, w);
+}
+
+constexpr double DetAsin(double x)
+{
+	DET_MATH_STRICT
+	double ax = DetAbs(x);
+	double z, w, s, s_lo, tail, h, e, res;
+
+	if (DetIsNan(x) || ax > 1.0)
+		return DetNanD();
+	if (ax <= 0.5)
+	{
+		z = x * x;
+		return x + (x * z) * DetPoly(DET_ASIN_D, z);
+	}
+	if (ax == 1.0)
+		res = DET_PIO2_HI;
+	else
+	{
+		w = 0.5 * (1.0 - ax);
+		tail = DetAsinHalf(w, &s, &s_lo);
+		DetTwoSum(DET_PIO2_HI, -2.0 * s, &h, &e);
+		res = h + (e + (DET_PIO2_LO - 2.0 * (s_lo + tail)));
+	}
+
+	return DetSignBit(x) ? -res : res;
+}
+
+constexpr double DetAcos(double x)
+{
+	DET_MATH_STRICT
+	double ax = DetAbs(x);
+	double z, w, s, s_lo, tail, h, e;
+
+	if (DetIsNan(x) || ax > 1.0)
+		return DetNanD();
+	if (ax <= 0.5)
+	{
+		z = x * x;
+		tail = (x * z) * DetPoly(DET_ASIN_D, z);
+		DetTwoSum(DET_PIO2_HI, -x, &h, &e);
+		return h + (e + (DET_PIO2_LO - tail));
+	}
+	if (x == 1.0)
+		return 0.0;
+	if (x == -1.0)
+		return DET_PI_HI;
+	w = 0.5 * (1.0 - ax);
+	tail = DetAsinHalf(w, &s, &s_lo);
+	if (x > 0.0)
+		return 2.0 * s + 2.0 * (s_lo + tail);
+	DetTwoSum(DET_PI_HI, -2.0 * s, &h, &e);
+
+	return h + (e + (DET_PI_LO - 2.0 * (s_lo + tail)));
+}
+
+constexpr float DetAsin(float x)
+{
+	if (DetIsNan(x))
+		return DetNanF();
+	return (float)DetAsin((double)x);
+}
+
+constexpr float DetAcos(float x)
+{
+	if (DetIsNan(x))
+		return DetNanF();
+	return (float)DetAcos((double)x);
+}
+
+// -- exp -----------------------------------------------------------------------------------------------------------------
+// Tang's table method: x = (16 k + j) ln2/16 + r, |r| <= ln2/32 (Cody-Waite, two-part ln2/16), exp(x) =
+// 2^k 2^(j/16) exp(r); 2^(j/16) from the table (hi + lo), exp(r) - 1 a minimax polynomial. Results near overflow and
+// underflow: the scaling by 2^k in two exact-or-once-rounded steps.
+
+// 2^k y for -1100 < k < 1100 (one rounding at most: the result's)
+constexpr double DetScale(double y, int k)
+{
+	DET_MATH_STRICT
+	int k1;
+
+	if (k >= -1020 && k <= 1020)
+		return y * DetPow2(k);
+	k1 = k / 2;
+
+	return (y * DetPow2(k1)) * DetPow2(k - k1);
+}
+
+// exp(hi + lo), |lo| <= 2^-40 |hi|, DET_EXP_UNDER <= hi <= DET_EXP_OVER
+constexpr double DetExpKernel(double hi, double lo)
+{
+	DET_MATH_STRICT
+	double md = DetRoundInt(hi * DET_INV_LN2_16);
+	int m = (int)md;
+	int j = m & 15;
+	int k = (m - j) / 16;
+	double r, re, p, q, th, tl, y;
+
+	DetTwoSum(hi - md * DET_LN2_16_1, -(md * DET_LN2_16_2), &r, &re);
+	re = re + lo;
+	// exp(r + re) - 1 = q0 + re (1 + q0), q0 = r + r^2 E(r)
+	p = (r * r) * DetPoly(DET_EXP_D, r);
+	q = r + (p + re * (1.0 + (r + p)));
+	th = DET_EXP2_16_HI[j];
+	tl = DET_EXP2_16_LO[j];
+	y = th + (th * q + tl * (1.0 + q));
+
+	return DetScale(y, k);
+}
+
+constexpr double DetExp(double x)
+{
+	if (DetIsNan(x))
+		return DetNanD();
+	if (x > DET_EXP_OVER)
+		return DetInfD();
+	if (x < DET_EXP_UNDER)
+		return 0.0;
+	return DetExpKernel(x, 0.0);
+}
+
+// Float: exp(t) for a double t in float's range (DET_EXPF_UNDER .. DET_EXPF_OVER), relative error ~2^-45
+constexpr double DetExpKernelF(double t)
+{
+	DET_MATH_STRICT
+	double md = DetRoundInt(t * DET_INV_LN2_16);
+	int m = (int)md;
+	int j = m & 15;
+	int k = (m - j) / 16;
+	double r = (t - md * DET_LN2_16_1) - md * DET_LN2_16_2;
+	double q = r + (r * r) * DetPoly(DET_EXP_F, r);
+	double th = DET_EXP2_16_HI[j];
+
+	return (th + th * q) * DetPow2(k);
+}
+
+constexpr float DetExp(float x)
+{
+	if (DetIsNan(x))
+		return DetNanF();
+	if (x > DET_EXPF_OVER)
+		return DetInfF();
+	if (x < DET_EXPF_UNDER)
+		return 0.0f;
+	return (float)DetExpKernelF((double)x);
+}
+
+// -- log -----------------------------------------------------------------------------------------------------------------
+// x = 2^e m, sqrt(1/2) <= m < sqrt(2); log(m) = 2 atanh(s), s = (m - 1) / (m + 1), |s| <= 3 - 2 sqrt(2): 2s + 2s^3/3 +
+// s^5 L(s^2) (minimax), the leading terms in double-double arithmetic; plus e ln2 (two-part ln2). Result as hi + lo
+// (relative error ~2^-63) - pow uses both, log returns hi.
+
+// Finite x > 0. full: also s^5's first coefficient term as a double-double (relative error ~2^-70, for pow);
+// otherwise ~2^-62
+constexpr void DetLogKernel(double x, bool full, double* hi, double* lo)
+{
+	DET_MATH_STRICT
+	uint64_t b = DetBits(x);
+	int e = 0;
+	double m, f, d, de, s, s_lo, p, pe, z, ze, c3, c3e, t3, t3e, c5, c5e, t5, t5e, tail, l, le, l2, le2, eh, el, sh, se;
+
+	if ((b >> 52) == 0)
+	{
+		// Subnormal: scale by 2^54 (exact)
+		b = DetBits(x * 0x1p54);
+		e = -54;
+	}
+	e += (int)(b >> 52) - 1023;
+	m = DetFromBitsD((b & 0xFFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+	if (m > DET_SQRT2)
+	{
+		m = 0.5 * m;
+		e++;
+	}
+	f = m - 1.0;								// exact (Sterbenz)
+	// s = f / (2 + f) as s + s_lo
+	DetFastTwoSum(2.0, f, &d, &de);
+	s = f / d;
+	DetTwoProd(s, d, &p, &pe);
+	s_lo = (((f - p) - pe) - s * de) / d;
+	// z = s^2, s^3, (2/3) s^3 as double-doubles
+	DetTwoProd(s, s, &z, &ze);
+	ze = ze + 2.0 * s * s_lo;
+	DetTwoProd(s, z, &c3, &c3e);
+	c3e = c3e + (s * ze + s_lo * z);
+	DetTwoProd(c3, DET_TWO_THIRDS_HI, &t3, &t3e);
+	t3e = t3e + (c3 * DET_TWO_THIRDS_LO + c3e * DET_TWO_THIRDS_HI);
+	// log(m) = 2s + (2/3) s^3 + s^5 L(z)
+	DetFastTwoSum(2.0 * s, t3, &l, &le);
+	if (full)
+	{
+		// L[0] s^5 as a double-double, the rest of the polynomial in double
+		DetTwoProd(c3, z, &c5, &c5e);
+		c5e = c5e + (c3 * ze + c3e * z);
+		DetTwoProd(c5, DET_LOG_D[0], &t5, &t5e);
+		t5e = t5e + (c5 * DET_LOG_D0_LO + c5e * DET_LOG_D[0]);
+		tail = (c5 * z) * DetPolyFrom1(DET_LOG_D, z);
+		DetFastTwoSum(l, t5, &l2, &le2);
+		l = l2;
+		le = (le + le2) + ((2.0 * s_lo + t3e) + (t5e + tail));
+	}
+	else
+	{
+		tail = (c3 * z) * DetPoly(DET_LOG_D, z);
+		le = le + ((2.0 * s_lo + t3e) + tail);
+	}
+	// + e ln2 (e DET_LN2_1 exact)
+	eh = (double)e * DET_LN2_1;
+	el = (double)e * DET_LN2_2;
+	DetTwoSum(eh, l, &sh, &se);
+	se = se + (le + el);
+	DetFastTwoSum(sh, se, hi, lo);
+}
+
+constexpr double DetLog(double x)
+{
+	double hi, lo;
+
+	if (DetIsNan(x) || x < 0.0)
+		return DetNanD();
+	if (x == 0.0)
+		return -DetInfD();
+	if (DetIsInf(x))
+		return x;
+	DetLogKernel(x, false, &hi, &lo);
+
+	return hi;
+}
+
+constexpr float DetLog(float x)
+{
+	DET_MATH_STRICT
+	uint64_t b;
+	int e;
+	double m, f, s, z;
+
+	if (DetIsNan(x) || x < 0.0f)
+		return DetNanF();
+	if (x == 0.0f)
+		return -DetInfF();
+	if (DetIsInf(x))
+		return x;
+	// In double: float's subnormals are normal
+	b = DetBits((double)x);
+	e = (int)(b >> 52) - 1023;
+	m = DetFromBitsD((b & 0xFFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+	if (m > DET_SQRT2)
+	{
+		m = 0.5 * m;
+		e++;
+	}
+	f = m - 1.0;
+	s = f / (2.0 + f);
+	z = s * s;
+
+	return (float)((double)e * DET_LN2_1 + ((double)e * DET_LN2_2 + (2.0 * s + (s * z) * DetPoly(DET_LOG_F, z))));
+}
+
+// -- pow -----------------------------------------------------------------------------------------------------------------
+// pow(x, y) = exp(y log x): log as a double-double, the product as a double-double (Dekker), exp of it. Special cases
+// as C Annex F; a negative x with an integer y gives the sign of x^|y|'s parity.
+
+// y: 0 not an integer, 1 even integer, 2 odd integer (finite y)
+constexpr int DetIntKind(double y)
+{
+	uint64_t b = DetBits(y);
+	int ex = (int)((b >> 52) & 0x7FF) - 1023;
+	uint64_t m = (b & 0xFFFFFFFFFFFFFull) | (1ull << 52);
+
+	if (y == 0.0)
+		return 1;
+	if (ex < 0)
+		return 0;
+	if (ex >= 53)
+		return 1;
+	if (m & ((1ull << (52 - ex)) - 1))
+		return 0;
+	return ((m >> (52 - ex)) & 1) ? 2 : 1;
+}
+
+// Special cases (C Annex F); true if handled. Also gives the sign of a negative x's result.
+template <typename T>
+constexpr bool DetPowSpecial(T x, T y, T nan, T inf, T* r, bool* negate)
+{
+	T ax = DetAbs(x);
+	int kind;
+	T v;
+
+	*negate = false;
+	if (y == (T)0 || x == (T)1)
+	{
+		*r = (T)1;
+		return true;
+	}
+	if (DetIsNan(x) || DetIsNan(y))
+	{
+		*r = nan;
+		return true;
+	}
+	if (DetIsInf(y))
+	{
+		if (ax == (T)1)
+			*r = (T)1;
+		else
+			*r = ((ax > (T)1) == (y > (T)0)) ? inf : (T)0;
+		return true;
+	}
+	kind = DetIntKind((double)y);
+	if (x == (T)0 || DetIsInf(x))
+	{
+		v = ((x == (T)0) == (y < (T)0)) ? inf : (T)0;
+		*r = (DetSignBit(x) && kind == 2) ? -v : v;
+		return true;
+	}
+	if (x < (T)0)
+	{
+		if (kind == 0)
+		{
+			*r = nan;
+			return true;
+		}
+		*negate = kind == 2;
+	}
+
+	return false;
+}
+
+constexpr double DetPow(double x, double y)
+{
+	DET_MATH_STRICT
+	double r, lh, ll, th, tl, ay = DetAbs(y);
+	bool negate;
+
+	if (DetPowSpecial(x, y, DetNanD(), DetInfD(), &r, &negate))
+		return r;
+	DetLogKernel(DetAbs(x), true, &lh, &ll);
+	if (ay > 0x1p64 || ay < 0x1p-64)
+	{
+		// Far outside the range where the product's low part matters (|log x| >= ~2^-53 for x != 1)
+		th = y * lh;
+		tl = 0.0;
+	}
+	else
+	{
+		DetTwoProd(y, lh, &th, &tl);
+		tl = tl + y * ll;
+	}
+	if (th > DET_EXP_OVER)
+		r = DetInfD();
+	else if (th < DET_EXP_UNDER)
+		r = 0.0;
+	else
+		r = DetExpKernel(th, tl);
+
+	return negate ? -r : r;
+}
+
+constexpr float DetPow(float x, float y)
+{
+	DET_MATH_STRICT
+	double lh, ll, t;
+	float r;
+	bool negate;
+
+	if (DetPowSpecial(x, y, DetNanF(), DetInfF(), &r, &negate))
+		return r;
+	DetLogKernel(DetAbs((double)x), false, &lh, &ll);
+	t = (double)y * lh;
+	if (t > (double)DET_EXPF_OVER)
+		r = DetInfF();
+	else if (t < (double)DET_EXPF_UNDER)
+		r = 0.0f;
+	else
+		r = (float)DetExpKernelF(t);
+
+	return negate ? -r : r;
+}
+
+// -- cbrt ----------------------------------------------------------------------------------------------------------------
+// x = 2^(3q + i) m, m in [1, 2): cbrt(x) = 2^q cbrt(2^i m). A minimax first guess (2^-16.7), one Halley step (cubic
+// convergence), and for double one Newton step with the exact residual y^3 - a (Dekker's products).
+
+// Cube root of a = 2^i m (exponent part q returned separately); finite x != 0. steps: false for float
+constexpr double DetCbrtKernel(double x, bool full, int* q_out)
+{
+	DET_MATH_STRICT
+	uint64_t b = DetBits(x);
+	int e = 0, q, i;
+	double m, a, y, y3, p, pe, c, ce, res;
+
+	if ((b >> 52 & 0x7FF) == 0)
+	{
+		b = DetBits(x * 0x1p54);
+		e = -54;
+	}
+	e += (int)((b >> 52) & 0x7FF) - 1023;
+	m = DetFromBitsD((b & 0xFFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+	q = e >= 0 ? e / 3 : -((2 - e) / 3);
+	i = e - 3 * q;
+	a = m * DetPow2(i);
+	y = DetPoly(DET_CBRT, m) * DET_CBRT2[i];
+	// Halley: y (y^3 + 2a) / (2 y^3 + a)
+	y3 = (y * y) * y;
+	y = y * ((y3 + 2.0 * a) / (2.0 * y3 + a));
+	if (full)
+	{
+		// Newton with the exact residual y^3 - a
+		DetTwoProd(y, y, &p, &pe);
+		DetTwoProd(p, y, &c, &ce);
+		ce = ce + pe * y;
+		res = (c - a) + ce;
+		y = y - res / (3.0 * p);
+	}
+	*q_out = q;
+
+	return y;
+}
+
+constexpr double DetCbrt(double x)
+{
+	double y;
+	int q;
+
+	if (DetIsNan(x))
+		return DetNanD();
+	if (x == 0.0 || DetIsInf(x))
+		return x;
+	y = DetCbrtKernel(DetAbs(x), true, &q) * DetPow2(q);
+
+	return DetSignBit(x) ? -y : y;
+}
+
+constexpr float DetCbrt(float x)
+{
+	double y;
+	int q;
+
+	if (DetIsNan(x))
+		return DetNanF();
+	if (x == 0.0f || DetIsInf(x))
+		return x;
+	y = DetCbrtKernel(DetAbs((double)x), false, &q) * DetPow2(q);
+
+	return (float)(DetSignBit(x) ? -y : y);
+}
+
 
 // -- Self-test -----------------------------------------------------------------------------------------------------------
-// Run-time results against the compiler's own (constexpr) evaluation of the same functions: different bits mean the
-// run-time code was built differently (contraction, fast-math) - call at start-up where determinism matters
+// Known inputs -> exact expected bits, for float and double. The static_asserts check them with the compiler's own
+// (constexpr) evaluation on every compiler that includes this header; DetMathSelfTest() checks them at run time -
+// different bits there mean the run-time code was built differently (contraction, fast-math): call it at start-up
+// where determinism matters.
 
+enum detMathFn
+{
+	DET_FN_SIN, DET_FN_COS, DET_FN_TAN, DET_FN_ATAN, DET_FN_ATAN2, DET_FN_ASIN, DET_FN_ACOS, DET_FN_EXP, DET_FN_LOG,
+	DET_FN_POW, DET_FN_CBRT
+};
+
+template <typename T>
+constexpr T DetMathEval(int fn, T a, T b)
+{
+	switch (fn)
+	{
+	case DET_FN_SIN: return DetSin(a);
+	case DET_FN_COS: return DetCos(a);
+	case DET_FN_TAN: return DetTan(a);
+	case DET_FN_ATAN: return DetAtan(a);
+	case DET_FN_ATAN2: return DetAtan2(a, b);
+	case DET_FN_ASIN: return DetAsin(a);
+	case DET_FN_ACOS: return DetAcos(a);
+	case DET_FN_EXP: return DetExp(a);
+	case DET_FN_LOG: return DetLog(a);
+	case DET_FN_POW: return DetPow(a, b);
+	case DET_FN_CBRT: return DetCbrt(a);
+	}
+	return a;
+}
+
+struct detMathCheckF
+{
+	int fn;
+	float a, b;
+	uint32_t bits;
+};
+
+struct detMathCheckD
+{
+	int fn;
+	double a, b;
+	uint64_t bits;
+};
+
+// Expected bits: printed by the compiler's constexpr evaluation (GCC 16); every compiler must agree
+inline constexpr detMathCheckF DET_MATH_CHECKS_F[] =
+{
+	{ DET_FN_SIN, 0.5f, 0.0f, 0x3EF57744 },
+	{ DET_FN_SIN, 1.0e6f, 0.0f, 0xBEB33259 },
+	{ DET_FN_SIN, 1.0e22f, 0.0f, 0xBF3BECC4 },
+	{ DET_FN_COS, -2.75f, 0.0f, 0xBF6C9F15 },
+	{ DET_FN_COS, 3.0e38f, 0.0f, 0xBEF7F57C },
+	{ DET_FN_TAN, 1.2f, 0.0f, 0x40249E23 },
+	{ DET_FN_TAN, 1.0e10f, 0.0f, 0xBF0EF000 },
+	{ DET_FN_ATAN, 0.3f, 0.0f, 0x3E9539D4 },
+	{ DET_FN_ATAN, -7.5f, 0.0f, 0xBFB81868 },
+	{ DET_FN_ATAN2, 1.5f, -2.25f, 0x40236E05 },
+	{ DET_FN_ATAN2, -3.0e-5f, 4.0f, 0xB6FBA882 },
+	{ DET_FN_ASIN, 0.3f, 0.0f, 0x3E9C00AD },
+	{ DET_FN_ASIN, -0.87f, 0.0f, 0xBF8710DF },
+	{ DET_FN_ACOS, 0.6f, 0.0f, 0x3F6D6338 },
+	{ DET_FN_ACOS, -0.95f, 0.0f, 0x4034BCF1 },
+	{ DET_FN_EXP, 1.5f, 0.0f, 0x408F69FF },
+	{ DET_FN_EXP, -100.5f, 0.0f, 0x00000010 },
+	{ DET_FN_LOG, 0.01f, 0.0f, 0xC0935D8E },
+	{ DET_FN_LOG, 1.0e-40f, 0.0f, 0xC2B834F2 },
+	{ DET_FN_POW, 1.7f, 3.3f, 0x40B85854 },
+	{ DET_FN_POW, -2.5f, 7.0f, 0xC4189680 },
+	{ DET_FN_POW, 0.9f, 600.5f, 0x11D32636 },
+	{ DET_FN_CBRT, 10.0f, 0.0f, 0x4009E242 },
+	{ DET_FN_CBRT, -3.0e-40f, 0.0f, 0xA996BE2C }
+};
+inline constexpr detMathCheckD DET_MATH_CHECKS_D[] =
+{
+	{ DET_FN_SIN, 0.5, 0.0, 0x3FDEAEE8744B05F0ull },
+	{ DET_FN_SIN, 1.0e6, 0.0, 0xBFD6664B2568D867ull },
+	{ DET_FN_SIN, 1.0e22, 0.0, 0xBFEB453AB76BF397ull },
+	{ DET_FN_COS, -2.75, 0.0, 0xBFED93E294FAED14ull },
+	{ DET_FN_COS, 1.0e300, 0.0, 0xBFE2699022ADC4C1ull },
+	{ DET_FN_TAN, 1.2, 0.0, 0x400493C43ACB164Dull },
+	{ DET_FN_TAN, 1.0e10, 0.0, 0xBFE1DE000F443F50ull },
+	{ DET_FN_ATAN, 0.3, 0.0, 0x3FD2A73A661EAF06ull },
+	{ DET_FN_ATAN, -7.5, 0.0, 0xBFF7030CF9403197ull },
+	{ DET_FN_ATAN2, 1.5, -2.25, 0x40046DC09EC29433ull },
+	{ DET_FN_ATAN2, -3.0e-5, 4.0, 0xBEDF75104D5294E4ull },
+	{ DET_FN_ASIN, 0.3, 0.0, 0x3FD380159E14F6FEull },
+	{ DET_FN_ASIN, -0.87, 0.0, 0xBFF0E21BD416BA16ull },
+	{ DET_FN_ACOS, 0.6, 0.0, 0x3FEDAC670561BB50ull },
+	{ DET_FN_ACOS, -0.95, 0.0, 0x4006979E34F1B091ull },
+	{ DET_FN_EXP, 1.5, 0.0, 0x4011ED3FE64FC541ull },
+	{ DET_FN_EXP, -740.3, 0.0, 0x000000000000003Full },
+	{ DET_FN_LOG, 0.01, 0.0, 0xC0126BB1BBB55515ull },
+	{ DET_FN_LOG, 5.0e-310, 0.0, 0xC086418918519E41ull },
+	{ DET_FN_POW, 1.7, 3.3, 0x40170B0A6F6ECCFAull },
+	{ DET_FN_POW, -2.5, 7.0, 0xC08312D000000000ull },
+	{ DET_FN_POW, 0.9, 6000.5, 0x06EDF84520E30A86ull },
+	{ DET_FN_CBRT, 10.0, 0.0, 0x40013C484138704Full },
+	{ DET_FN_CBRT, -3.0e-300, 0.0, 0xAB34306EF515DE2Aull }
+};
+
+// The table against an evaluation of the functions (bit-exact)
+constexpr bool DetMathChecksPass()
+{
+	for (const detMathCheckF& c : DET_MATH_CHECKS_F)
+		if (DetBits(DetMathEval<float>(c.fn, c.a, c.b)) != c.bits)
+			return false;
+	for (const detMathCheckD& c : DET_MATH_CHECKS_D)
+		if (DetBits(DetMathEval<double>(c.fn, c.a, c.b)) != c.bits)
+			return false;
+	return true;
+}
+
+#if !defined(DET_MATH_NO_STATIC_CHECKS)
+static_assert(DetMathChecksPass(), "det_math.hpp: compile-time results differ from the expected bits");
+#endif
+
+// Run time: the same table through volatile inputs (no constant folding)
 inline bool DetMathSelfTest()
 {
-	static constexpr float in_f[4] = { 0.5f, -2.75f, 100.0f, 1.0e7f };
-	static constexpr float sin_f[4] = { DetSin(0.5f), DetSin(-2.75f), DetSin(100.0f), DetSin(1.0e7f) };
-	static constexpr float cos_f[4] = { DetCos(0.5f), DetCos(-2.75f), DetCos(100.0f), DetCos(1.0e7f) };
-	volatile float vf;
+	volatile float vfa, vfb;
+	volatile double vda, vdb;
 	bool ok = true;
 
-	for (int i = 0; i < 4; i++)
+	for (const detMathCheckF& c : DET_MATH_CHECKS_F)
 	{
-		vf = in_f[i];
-		ok = ok && DetBits(DetSin((float)vf)) == DetBits(sin_f[i]) && DetBits(DetCos((float)vf)) == DetBits(cos_f[i]);
+		vfa = c.a;
+		vfb = c.b;
+		ok = ok && DetBits(DetMathEval<float>(c.fn, vfa, vfb)) == c.bits;
+	}
+	for (const detMathCheckD& c : DET_MATH_CHECKS_D)
+	{
+		vda = c.a;
+		vdb = c.b;
+		ok = ok && DetBits(DetMathEval<double>(c.fn, vda, vdb)) == c.bits;
 	}
 
 	return ok;
