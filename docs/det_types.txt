@@ -9,7 +9,8 @@ STATUS
              2) maths overloads (ours + exact system wrappers, constexpr versions of the exact ones), tests
              3) Vec / Mat / Quat / math_misc with d-types (changes to vec.hpp, mat.hpp, quat.hpp), tests, fingerprint
              4) compiler matrix (fingerprints) and contraction findings, with assembly
-  NOT DONE:  5) benchmark; 6) full docs, Windows notes; phone (no adb device listed - nothing ran on arm64)
+             5) benchmark (tests/bench_det_types.cpp)
+  NOT DONE:  6) full docs, Windows notes; phone (no adb device listed - nothing ran on arm64)
 
 FINGERPRINTS (tools/det_math_xbuild.sh OUT test_det_types; test_det_types' hash of the exact bits of 283 results of
 Vec2 / Vec3 / Vec4 / Mat2 / Mat3 / Mat4 / Quat / math_misc members on dfloat and on ddouble)
@@ -60,3 +61,36 @@ CONTRACTION - can the types stop a * b + c being fused without a compiler flag? 
   So: the flag -ffp-contract=off stays a requirement on GCC (for speed; results are exact either way) and on clang
   if anyone passes -ffp-contract=fast; DetTypesSelfTest() (and DetMathSelfTest()) at start-up is the guard. Plain
   float / double code is not protected by any of this.
+
+BENCHMARK (tests/bench_det_types.cpp: the same template code on Vec2<float> and Vec2<dfloat>, double and ddouble;
+ns per element, median of 9, 1024 elements in L1; Intel i3-8109U, Linux; x86-64 baseline, no -march)
+  dot: sum += a[i] * b[i]; rotate: b[i] = (c x - s y, s x + c y) with precomputed c, s; integrate: gravity +
+  quadratic drag (a len()), velocity / position update, bounce - a small particle step.
+                         float   dfloat  ratio     double  ddouble  ratio
+  GCC 16 -O3 -ffp-contract=off
+  dot                    1.099    1.099  1.00x      1.117    1.116  1.00x
+  rotate                 0.704    0.848  1.21x      1.692    1.136  0.67x
+  integrate             10.435   10.743  1.03x      8.976    8.916  0.99x
+  GCC 16 -O0 -ffp-contract=off
+  dot                    4.169   26.851  6.44x      4.230   26.992  6.38x
+  rotate                 8.955   34.726  3.88x      7.689   35.122  4.57x
+  integrate             87.689  205.422  2.34x     63.646  179.053  2.81x
+  GCC 16 -O3 WITHOUT -ffp-contract=off (operators not inlined: exact, slow)
+  dot                    1.104    4.211  3.81x      1.118    4.239  3.79x
+  rotate                 0.708    7.202 10.18x      1.134    6.482  5.71x
+  integrate             10.407   29.541  2.84x      9.026   29.323  3.25x
+  clang 21 -O3 -ffp-contract=off (x86-64 glibc)
+  dot                    1.109    1.107  1.00x      1.111    1.111  1.00x
+  rotate                 0.392    1.281  3.27x      0.771    0.851  1.10x
+  integrate              8.252    7.757  0.94x      9.901    8.675  0.88x
+  clang 21 -O0 -ffp-contract=off
+  dot                    3.772   23.186  6.15x      3.766   23.466  6.23x
+  rotate                 8.294   29.326  3.54x      8.379   30.914  3.69x
+  integrate             78.025  189.946  2.43x     59.390  161.123  2.71x
+  Reading: optimised with the flag the wrapper is free (dot, integrate at 0.9-1.0x; the ratios below 1 are code
+  layout / noise). One exception: clang vectorised the float rotate loop (4 wide) and not the dfloat one - it moved
+  each Vec2<dfloat> through a 64-bit integer register (movd / shl / or), which stopped its SLP vectoriser; the same
+  loop written as a free function over arrays IS vectorised for dfloat (mulps), so it is a cost-model case, not a
+  rule. -O0: every operator is a call (GCC) or a forced-inline call site that -O0 still spills (clang): 2.3-6.4x.
+  GCC without -ffp-contract=off: 3-10x (calls) - correct, but the flag is required for speed.
+  Phone: not measured (no device).

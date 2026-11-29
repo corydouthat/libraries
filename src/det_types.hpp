@@ -62,9 +62,11 @@
 // WHICH TYPE DO I USE
 //	Anything that feeds the state of a simulation that must replay or stay in step over a network: dfloat (ddouble
 //	where float's precision is not enough). Drawing, camera, interpolation for the screen, effects that push nothing:
-//	float - convert explicitly at the boundary ((float)x, Vec2f(v)). Cost: none when optimised (the wrapper is
-//	inlined; see docs/det_types.txt), the det_math functions themselves ~1-2x the C library's, every operator a call
-//	at -O0 (forced inline on GCC / clang keeps it small).
+//	float - convert explicitly at the boundary ((float)x, Vec2f(v)). Cost (docs/det_types.txt): optimised with
+//	-ffp-contract=off, Vec2<dfloat> arithmetic runs at the speed of Vec2<float> (dot products, an integration loop:
+//	1.0x; one rotation loop that clang did not vectorise: 3.3x); the det_math functions ~1-2x the C library's. At -O0
+//	2.3-6.4x Vec2<float> (each operator a call on GCC; forced inline on clang). GCC without -ffp-contract=off: exact
+//	but 3-10x (no inlining, see BUILD RULES).
 // A new deterministic type costs a detNumberTraits specialisation (DetNumber, raw value, from raw): the maths functions
 // below are written once for every type with that trait.
 // Requires C++20.
