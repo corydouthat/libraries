@@ -1,0 +1,13 @@
+det_math - results (running record; newest state of each section)
+====================================================================================================================
+src/det_math.hpp (provisional names DetSin ...), tests/test_det_math.cpp, tools/det_math_gen.py (constants).
+
+STATUS
+  done:     float DetSin / DetCos / DetSinCos / DetTan; test harness (specials, identities, fingerprint, accuracy)
+  not yet:  float atan / atan2 / asin / acos / exp / log / pow / cbrt; all double functions; cross-compiler
+            fingerprints; benchmarks; whole-simulation timing
+
+ACCURACY (float vs the C library's double function, ambiguous cases decided by __float128)
+  sin       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
+  cos       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
+  tan       float  max 0.500 ulp  correctly rounded 100 % of 2.85 M
