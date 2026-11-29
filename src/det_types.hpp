@@ -257,8 +257,10 @@ using DetCommon = typename detCommonType<A, B>::type;
 
 // -- numeric_limits ------------------------------------------------------------------------------------------------------
 
+namespace std
+{
 template <typename R>
-class std::numeric_limits<detReal<R>> : public std::numeric_limits<R>
+class numeric_limits<detReal<R>> : public numeric_limits<R>
 {
 public:
 	static constexpr detReal<R> min() noexcept { return std::numeric_limits<R>::min(); }
@@ -271,6 +273,7 @@ public:
 	static constexpr detReal<R> signaling_NaN() noexcept { return std::numeric_limits<R>::signaling_NaN(); }
 	static constexpr detReal<R> denorm_min() noexcept { return std::numeric_limits<R>::denorm_min(); }
 };
+}
 
 // -- Exact functions of the raw types, as constant expressions -----------------------------------------------------------
 // The C library's floor / ceil / trunc / round / fmod / sqrt are exactly specified (one correct result for every

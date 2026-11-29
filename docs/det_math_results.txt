@@ -11,6 +11,8 @@ STATUS
   done too: benchmarks (PC), whole-simulation timing (PC, like for like), call counts, exhaustive float (all one-argument functions)
   not yet:  phone - no adb device was listed, so nothing ran on arm64 (builds and tools/run_on_phone.sh are ready);
             MSVC (not available here)
+  next:     the number types dfloat / ddouble on top of these kernels: src/det_types.hpp, docs/det_types.txt
+            (2026-11-29: phone checked again - still no adb device listed, kernels still not run on arm64)
 
 ACCURACY (tests/test_det_math.cpp --accuracy, GCC 16 -O2, x86-64)
   Reference: float - the C library's (glibc 2.42) double function of the float input, rounded to float; where that

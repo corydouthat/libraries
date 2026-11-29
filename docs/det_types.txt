@@ -10,7 +10,122 @@ STATUS
              3) Vec / Mat / Quat / math_misc with d-types (changes to vec.hpp, mat.hpp, quat.hpp), tests, fingerprint
              4) compiler matrix (fingerprints) and contraction findings, with assembly
              5) benchmark (tests/bench_det_types.cpp)
-  NOT DONE:  6) full docs, Windows notes; phone (no adb device listed - nothing ran on arm64)
+             6) docs: rules as built, function list, header changes, built-in-type assumptions, Windows notes
+  NOT DONE:  phone (no adb device listed on 2026-11-29 - nothing ran on arm64: neither the kernels nor the types;
+             the arm64 builds come from the matrix, tools/run_on_phone.sh SERIAL OUT runs them); MSVC (not here)
+
+CONVERSIONS (as built; compile-time checks in tests/test_det_types.cpp)
+  INTO a d-type: implicit from every arithmetic type except bool and long double (long double's width differs between
+    platforms): dfloat x = 0;  T(0.5);  (T)1.0;  x * 2;  x < 1.0;  Vec2<dfloat> v(0.0, 1.0);  Vec2<dfloat> w = Vec2f(...)
+    A double literal becomes the d-type first, at compile time: x * 0.1 multiplies by (float)0.1 (plain float
+    x * 0.1 is computed in double and rounded once more - the two can differ in the last bit).
+  OUT: explicit only - (float)x, (int)x, static_cast<double>(x), x.raw(), DetRawValue(x); if (x) / !x (x != 0).
+      float f = x;  TakesFloat(x);  std::cos(x);  cosf(x);  f += x;  Vec2f v = vd;  v = vd;  dfloat * Vec2f
+      Mat3f m = md;  Quatf q = qd   - none of these compile.
+      Vec2f(vd), Mat3f(md), Quatf(qd), (float)x   - these do (the visible crossing).
+  Mixed: the built-in operand converts to the d-type, the result is the d-type: dfloat * 2.0 -> dfloat; pow(x, 2),
+    atan2(y, 0), fmod(x, 1.0), fmin(1, x) -> the d-type.
+  dfloat <-> ddouble: widening implicit (exact), narrowing explicit (rounds): dfloat + ddouble -> ddouble;
+    dfloat f = d does not compile, dfloat(d) does. No ambiguity: dfloat's operators are hidden friends taking
+    (dfloat, dfloat) - a ddouble argument cannot reach them (explicit), so only ddouble's apply.
+  Vec / Mat / Quat follow their element type: Vec2<T> from Vec2<T2> is explicit exactly when T2 -> T is (so
+    Vec2f from Vec2d stays implicit, as before); assignment between instantiations only where T2 -> T is implicit.
+
+FUNCTIONS (unqualified calls on a d-type; written once for every DetNumber type, forwarding to its raw type)
+  ours (det_math.hpp kernels, < 1 ulp):  sin cos tan asin acos atan atan2 exp log pow cbrt, sincos(x, &s, &c)
+  exact C library function at run time (correctly rounded / exact by IEEE 754 and C for every input), our own
+  integer-exact version in constant expressions (checked equal on 100 000 random inputs and the edges: zeros,
+  halves, 2^23 / 2^52, subnormals, max, inf, NaN):   sqrt floor ceil trunc round fmod
+  bit operations (exact):  fabs abs copysign isnan isinf isfinite signbit
+  defined here, exact:     fmin fmax - a NaN argument gives the other one (both NaN: NaN), -0 < +0 (C leaves the
+                           sign of a zero result open)
+  defined here, NOT correctly rounded but the same everywhere:  hypot - dfloat: sqrt(x^2 + y^2) in double (squares
+                           exact); ddouble: in double, scaled by 2^+-600 when large / small (no overflow); within
+                           1 ulp of glibc's hypot on 100 000 inputs. hypot(inf, NaN) = inf.
+  run time only (exact):   ldexp frexp (std:: versions; not constexpr)
+  refused / not provided:  lround lrint rint nearbyint (depend on the rounding mode or return long - use
+                           (int)round(x)); log2 log10 exp2 expm1 log1p sinh cosh tanh ... (no kernels yet);
+                           remainder, modf, nextafter (not needed so far)
+  Two-argument forms accept (d-type, d-type), (d-type, built-in), (built-in, d-type): atan2 pow fmod copysign fmin
+  fmax hypot.
+
+TRAITS (det_types.hpp; for an engine, a serialiser, a network match)
+  DetNumber<T>        concept: true for dfloat / ddouble, false for float / double / int / everything else
+  NumberType<T>       concept: std::is_arithmetic_v<T> || DetNumber<T> - the replacement for is_arithmetic checks
+  DetRaw<T>           the raw type (float for dfloat; T itself for a built-in T)
+  DetRawValue(x)      the raw value (x itself for a built-in x); DetFromRaw<T>(r) back
+  DetBits(x)          uint32_t / uint64_t bits of a d-type (as DetBits(float / double)); DetFromBits<T>(b) back.
+                      std::bit_cast<uint32_t>(dfloat) works too (same size, trivially copyable)
+  DetCommon<A, B>     the result type of a mixed two-argument function
+  detNumberTraits<T>  specialise for a new deterministic type (is_det, raw_type, raw, fromRaw): every maths
+                      function above then works for it
+  std::numeric_limits<dfloat / ddouble>: those of float / double, values as the d-type.
+
+CHANGES TO EXISTING HEADERS (behaviour for float / double / int unchanged; game and physics tests still compile)
+  vec.hpp   Vec2::angle(b): acos(1) / acos(-1) -> acos(T(1)) / acos(T(-1)) (the int argument took the platform's
+            double acos for every T, also for dfloat; same values for float / double: 0 and pi rounded).
+            Vec2 / Vec3 / Vec4 converting constructors: explicit(!std::is_convertible_v<T2, T>), body element by
+            element (was *this = b); element constructors (x, y[, z, w]): explicit(!is_convertible<sT, T>);
+            template operator= (conversion): requires std::is_convertible_v<T2, T>; free scalar * vector:
+            requires is_convertible<sT, T> (a dfloat cannot scale a Vec2f silently).
+            Vec2: constexpr on its constructors, + - * / % dot, len, lenSq (constant expressions with dfloat).
+            #include <type_traits>.
+  quat.hpp  toEuler(): std::atan2 / std::asin / std::atan2 -> unqualified (finds ours for d-types; for float /
+            double the same <math.h> overloads as before). Converting constructor and template operator= as Vec.
+  mat.hpp   Mat2 / Mat3 / Mat4: template operator= requires is_convertible<T2, T>; new explicit converting
+            constructor Mat2/3/4(const MatN<T2>&) (the only way out of Mat3<dfloat> to Mat3f; explicit, so no new
+            implicit conversions for float code).
+  det_math.hpp: unchanged (fingerprints identical: test_det_math PASSED, FP ALL 899a184ab63d4cb8 / 2e7ac1240cce93fb).
+  Not changed: math_misc.hpp, array_mat.hpp, array_list.hpp, linked_list.hpp, file_help.hpp (they work as they are:
+  clamp / std::min / std::max / the global min / max use operator <; abs() finds ours; (T)(INFINITY * T(0.0)) is a
+  dfloat NaN; PackFloatInt4x8 is float-only presentation code).
+
+PLACES IN THIS REPO THAT ASSUME A BUILT-IN NUMBER TYPE
+  std::is_arithmetic / std::is_floating_point / is_integral: none in src/ or tests/ (test_det_math uses
+    std::numeric_limits<float / double> only).
+  std:: qualified maths on T: quat.hpp toEuler (3) - fixed. No other std::cos / std::sqrt ... on T in src/.
+  int arguments to maths functions on a T path: vec.hpp Vec2::angle acos(1) / acos(-1) - fixed (Vec3 had (T)1.0).
+  Silent conversions between instantiations: Vec / Quat converting constructors and operator=, Mat operator=,
+    scalar * Vec - made explicit for d-types as above.
+  !theta, !(axis.x) in Mat3::rot: works (explicit operator bool).
+  memcpy / memcmp on Vec / Mat / Quat: fine (dfloat is trivially copyable); operator == is bitwise as before
+    (-0 != +0, equal NaNs equal) - unchanged semantics.
+  printf of a T: none in src/. WARNING for users: printf("%f", x) with a dfloat compiles (GCC / clang only warn,
+    -Wformat) and prints garbage - write printf("%f", (double)x).
+  Pre-existing errors (float too, only when the member is instantiated - left alone): Mat3::decomposeRotScale(Mat3*,
+    Mat3*) calls an undeclared decomposeTransfScale; Quat::similar subtracts a T from a Quat (parameter b hides
+    member b); Quat::rotMat3 / rotMat4 call 9- / 16-argument Mat constructors that do not exist; static Vec3::cross
+    returns T for a Vec3. clang warns (-Wnontrivial-memcall) about memcpy into Vec3 / Vec4 / Mat (user-provided
+    copy constructors) for every T.
+
+WINDOWS / MSVC (not run here - what to run, what to expect)
+  Developer Command Prompt for VS 2022 (x64), from the libraries folder:
+    cl /std:c++20 /O2 /EHsc /fp:precise /I src tests\test_det_types.cpp /Fe:test_det_types.exe
+    test_det_types.exe
+  Expected: "Self-test: PASS (kernels PASS)", "FP templates dfloat  2ac1ac96d6892405 SAME",
+  "FP templates ddouble 17f039d102384916 SAME", "PASSED: 0 failures (67 checks)" (no "[skip]" lines: /fp:precise
+  does not contract plain float either - if "[skip]" lines appear, plain float IS contracted in that build).
+  Also worth running (each must give the same two FP lines and PASSED): /arch:AVX2; /arch:AVX2 /fp:contract (the d-types
+  must stay SAME: det_math.hpp's #pragma fp_contract(off) is in force; the plain-float checks may then be skipped);
+  /Od; clang-cl /O2. Benchmark: cl /std:c++20 /O2 /EHsc /I src tests\bench_det_types.cpp.
+  Possible MSVC trouble (unverified): explicit(bool) needs VS 2019 16.8+; the constexpr tables (static_asserts) are
+  evaluated by MSVC's own constant evaluator; [[gnu::always_inline]] is not used on MSVC (operators rely on /O2).
+
+NEXT STEP (C2: acid-physics-2d on dfloat) - what it should know
+  - std::fabs (27 uses), std::isfinite (7), std::abs on T do not compile for a d-type: call them unqualified (fabs(x),
+    isfinite(x)) with <math.h> included, as vec.hpp does, so float still gets the float overloads on GCC.
+  - fabsf / sqrtf / sinf / cosf / fmaxf / fminf / floorf / atan2f / acosf (about 120 uses) take float only: they will
+    not compile on a dfloat path (good - each is a place to switch to the generic name); on a float-only path they
+    may stay.
+  - phStream's is_arithmetic asserts: use NumberType<T>; write DetBits(x) / read DetFromBits<T>(b) (or bit_cast, same
+    size) so a dfloat stream is byte-identical to a float stream of the same values; hashing raw bits: DetBits.
+  - std::min(x, 0.5f) with x a dfloat is a deduction conflict (as float vs double): write std::min(x, T(0.5)).
+  - float f = x does not compile: the renderer / debug draw boundary needs (float)x or Vec2f(v).
+  - printf("%f", x) compiles with a warning and prints garbage: (double)x.
+  - Build with -ffp-contract=off (GCC: otherwise exact but 3-10x slower; clang: never =fast); call DetMathSelfTest()
+    and DetTypesSelfTest() at start-up; DetNumber<T> is the trait for "refuse a non-deterministic type".
+  - random distributions (std::uniform_real_distribution) are not the same across standard libraries: use the
+    integer generator and scale with d-type arithmetic.
 
 FINGERPRINTS (tools/det_math_xbuild.sh OUT test_det_types; test_det_types' hash of the exact bits of 283 results of
 Vec2 / Vec3 / Vec4 / Mat2 / Mat3 / Mat4 / Quat / math_misc members on dfloat and on ddouble)
