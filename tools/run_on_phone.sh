@@ -16,7 +16,7 @@ remote=/data/local/tmp/detmath
 set -e
 $adb -s "$serial" shell mkdir -p $remote
 mkdir -p "$dir/phone"
-for exe in "$dir"/clang-bionic-arm64-* "$dir"/bench_det_math-arm64*; do
+for exe in "$dir"/clang-bionic-arm64-* "$dir"/types-clang-bionic-arm64-* "$dir"/bench_det_*-arm64*; do
 	[ -f "$exe" ] || continue
 	case "$exe" in *.txt) continue ;; esac
 	name=$(basename "$exe")
@@ -25,7 +25,7 @@ for exe in "$dir"/clang-bionic-arm64-* "$dir"/bench_det_math-arm64*; do
 	$adb -s "$serial" pull $remote/$name.txt "$dir/phone/$name.txt" > /dev/null
 	case "$name" in
 		bench*) echo "$name: $dir/phone/$name.txt" ;;
-		*) echo "$name: $(grep -E '^(PASSED|FAILED)' "$dir/phone/$name.txt"); $(grep -c DIFFERENT "$dir/phone/$name.txt") DIFFERENT; $(grep '^Self-test' "$dir/phone/$name.txt"); ALL $(grep 'FP ALL' "$dir/phone/$name.txt" | awk '{print $4}' | tr '\n' ' ')" ;;
+		*) echo "$name: $(grep -E '^(PASSED|FAILED)' "$dir/phone/$name.txt"); $(grep -c DIFFERENT "$dir/phone/$name.txt") DIFFERENT; $(grep '^Self-test' "$dir/phone/$name.txt"); ALL $(grep -E 'FP (ALL|templates)' "$dir/phone/$name.txt" | awk '{print $4}' | tr '\n' ' ')" ;;
 	esac
 done
 $adb -s "$serial" shell rm -rf $remote

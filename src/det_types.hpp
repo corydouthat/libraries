@@ -22,10 +22,13 @@
 //	  number distributions (std::uniform_real_distribution differs between standard libraries), the wall clock.
 //	- Builds with x87 arithmetic (32-bit without SSE2) or fast-math: refused at compile time (det_math.hpp #error).
 // BUILD RULES - fused multiply-add (contraction): a * b + c rounded once gives other bits than a * b then + c.
-//	GCC		every product of a d-type goes through __builtin_assoc_barrier (GCC 12+), which GCC never fuses: d-type
-//			arithmetic is exact whatever -ffp-contract says (checked: -O3 -mfma / -march=native with the default
-//			-ffp-contract=fast). Cost: GCC will not vectorise a loop over d-type products; build with
-//			-ffp-contract=off and define DET_TYPES_NO_BARRIER to get vectorisation back.
+//	GCC		contracts across statements by default (-ffp-contract=fast) - after inlining, so a d-type's operators
+//			alone cannot prevent it. This header's operators and functions are compiled with fp-contract=off
+//			(#pragma GCC optimize); GCC will not inline them into code built with other options, so d-type arithmetic
+//			stays exact whatever the command line - but without -ffp-contract=off every operator is a function call
+//			(slow). With -ffp-contract=off they are inlined and vectorised as plain float. (Tried and rejected:
+//			__builtin_assoc_barrier on each product - GCC's SLP vectoriser still fused d-type products into vector
+//			FMAs at -O3 -mfma.)
 //	clang	contracts only inside one source expression (-ffp-contract=on, the default; arm64 always has FMA): a d-type
 //			product and sum are two functions, so they are never fused (checked on arm64 and x86-64 -mfma; plain
 //			float a * b + c IS fused there). Each operator also carries #pragma clang fp contract(off), which covers
@@ -81,18 +84,16 @@
 #include "det_math.hpp"
 
 // -- Contraction guard and inlining --------------------------------------------------------------------------------------
-// DET_TYPES_PRODUCT(p): every d-type product; on GCC a barrier contraction cannot cross (see BUILD RULES above)
-#if defined(__GNUC__) && !defined(__clang__) && !defined(DET_TYPES_NO_BARRIER)
-#if __GNUC__ < 12
-#error "det_types.hpp: GCC 12 or later (__builtin_assoc_barrier), or -ffp-contract=off and DET_TYPES_NO_BARRIER"
-#endif
-#define DET_TYPES_PRODUCT(p) __builtin_assoc_barrier(p)
-#else
-#define DET_TYPES_PRODUCT(p) (p)
-#endif
-// DET_TYPES_INLINE: the operators are inlined even at -O0 (GCC, clang)
-#if defined(__GNUC__) || defined(__clang__)
+// GCC: the operators and functions of this header are compiled with fp-contract=off (pragma below, popped before the
+// self-test); GCC does not inline them into code built with other fp-contract options, so they stay exact (calls).
+// clang: #pragma clang fp contract(off) in each operator (DET_MATH_STRICT); DET_TYPES_INLINE inlines them even at -O0.
+// (GCC's always_inline would override the option check and let the caller fuse: not used there.)
+#if defined(__clang__)
 #define DET_TYPES_INLINE [[gnu::always_inline]]
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
+#define DET_TYPES_INLINE
 #else
 #define DET_TYPES_INLINE
 #endif
@@ -160,7 +161,7 @@ public:
 	// Arithmetic Operators
 	DET_TYPES_INLINE friend constexpr detReal operator +(detReal a, detReal b) { DET_MATH_STRICT return detReal(a.val + b.val); }
 	DET_TYPES_INLINE friend constexpr detReal operator -(detReal a, detReal b) { DET_MATH_STRICT return detReal(a.val - b.val); }
-	DET_TYPES_INLINE friend constexpr detReal operator *(detReal a, detReal b) { DET_MATH_STRICT return detReal(DET_TYPES_PRODUCT(a.val * b.val)); }
+	DET_TYPES_INLINE friend constexpr detReal operator *(detReal a, detReal b) { DET_MATH_STRICT return detReal(a.val * b.val); }
 	DET_TYPES_INLINE friend constexpr detReal operator /(detReal a, detReal b) { DET_MATH_STRICT return detReal(a.val / b.val); }
 	DET_TYPES_INLINE friend constexpr detReal operator -(detReal a) { return detReal(-a.val); }
 	DET_TYPES_INLINE friend constexpr detReal operator +(detReal a) { return a; }
@@ -600,7 +601,7 @@ constexpr DetCommon<A, B> hypot(A a, B b)
 	dx = (double)x;
 	dy = (double)y;
 	if constexpr (sizeof(R) < sizeof(double))
-		return DetFromRaw<T>((R)DetSqrt(DET_TYPES_PRODUCT(dx * dx) + DET_TYPES_PRODUCT(dy * dy)));
+		return DetFromRaw<T>((R)DetSqrt(dx * dx + dy * dy));
 	m = dx > dy ? dx : dy;
 	if (m > 0x1p500)
 	{
@@ -615,8 +616,12 @@ constexpr DetCommon<A, B> hypot(A a, B b)
 		dy *= 0x1p600;
 	}
 
-	return DetFromRaw<T>((R)(DetSqrt(DET_TYPES_PRODUCT(dx * dx) + DET_TYPES_PRODUCT(dy * dy)) * s));
+	return DetFromRaw<T>((R)(DetSqrt(dx * dx + dy * dy) * s));
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 // -- Self-test -----------------------------------------------------------------------------------------------------------
 // Known inputs -> exact bits for the operators and the maths functions; the operators in the patterns a compiler would fuse into a multiply-add (one

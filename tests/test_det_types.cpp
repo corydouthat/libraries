@@ -7,6 +7,7 @@
 // math_misc instantiated on dfloat and ddouble (against float / double, against the same operations by hand, and a
 // FINGERPRINT of the exact bits, the same on every platform), a constant-expression Vec2<dfloat> rotation, the self-test.
 //	test_det_types                       (exit code 1 on any failure)
+//	test_det_types --dump                + every template result (to find the one that differs)
 // Build without CMake (from the repo root):
 //	g++ -std=c++20 -O2 -ffp-contract=off -Isrc tests/test_det_types.cpp -o test_det_types
 // Author(s): Cory Douthat (prototype drafted with Claude)
@@ -38,6 +39,32 @@ static void Check(bool ok, const char* what)
 		printf("  [FAIL] %s\n", what);
 		fails++;
 	}
+}
+
+// Plain float / double contracted in this build (no -ffp-contract=off)? Then the checks against plain float code
+// (not the d-types) cannot hold, and are skipped with a note
+static bool plain_fused = false;
+
+static bool PlainFused()
+{
+	volatile float va = 0x1.000002p0f, vb = 0x1.fffffcp-1f;
+	volatile double wa = 0x1.0000000000001p0, wb = 0x1.fffffffffffffp-1;
+	float a = va, b = vb;
+	double c = wa, d = wb;
+	float t = a * b - 1.0f;
+	double u = c * d - 1.0;
+
+	return t != 0.0f || u != 0.0;
+}
+
+// CheckPlain()
+// Check() of a comparison with plain float / double code: skipped where that code is contracted
+static void CheckPlain(bool ok, const char* what)
+{
+	if (plain_fused)
+		printf("  [skip] %s (plain float / double is contracted in this build)\n", what);
+	else
+		Check(ok, what);
 }
 
 // SplitMix64: deterministic integer random numbers
@@ -182,7 +209,10 @@ static void OperatorsT(const char* type)
 	for (int i = 0; i < 12; i++)
 	{
 		snprintf(buf, sizeof(buf), "%s operator %s = raw", type, names[i]);
-		Check(ok[i], buf);
+		if (i == 7)
+			CheckPlain(ok[i], buf);
+		else
+			Check(ok[i], buf);
 	}
 	// NaN comparisons as IEEE
 	T n = std::numeric_limits<T>::quiet_NaN();
@@ -501,6 +531,7 @@ static bool ByHandSame()
 static const uint64_t EXPECTED_TEMPLATES_F = 0x2ac1ac96d6892405ull;
 static const uint64_t EXPECTED_TEMPLATES_D = 0x17f039d102384916ull;
 uint64_t templates_hash_f = 0, templates_hash_d = 0;
+static bool dump = false;
 
 static void Templates()
 {
@@ -518,6 +549,9 @@ static void Templates()
 	TemplateResults(&rdd);
 	TemplateResults(&rd);
 	Check(rdf.n == rf.n && rdd.n == rd.n && rdf.n == rdd.n, "same number of results");
+	if (dump)
+		for (int i = 0; i < rdf.n; i++)
+			printf("  R %3d %a %a\n", i, rdf.v[i], rdd.v[i]);
 	// against the float / double instantiation: relative to the result's scale (1 where smaller)
 	for (int i = 0; i < rdf.n; i++)
 	{
@@ -539,10 +573,10 @@ static void Templates()
 	}
 	printf("  %d results each; largest difference from the float / double instantiation: dfloat %.3g, ddouble %.3g\n",
 		rdf.n, worst_f, worst_d);
-	Check(ok_f, "Vec / Mat / Quat <dfloat> within 1e-5 of <float>");
-	Check(ok_d, "Vec / Mat / Quat <ddouble> within 1e-13 of <double>");
-	Check(ByHandSame<float>(), "dfloat members = the same operations by hand on float with the kernels");
-	Check(ByHandSame<double>(), "ddouble members = the same operations by hand on double with the kernels");
+	CheckPlain(ok_f, "Vec / Mat / Quat <dfloat> within 1e-5 of <float>");
+	CheckPlain(ok_d, "Vec / Mat / Quat <ddouble> within 1e-13 of <double>");
+	CheckPlain(ByHandSame<float>(), "dfloat members = the same operations by hand on float with the kernels");
+	CheckPlain(ByHandSame<double>(), "ddouble members = the same operations by hand on double with the kernels");
 	// conversions at the boundary
 	Vec2<dfloat> vd(dfloat(0.1), dfloat(2));
 	Vec2f vf(vd);
@@ -562,9 +596,13 @@ static void Templates()
 	printf("  %d checks failed\n", fails - before);
 }
 
-int main()
+int main(int argc, char** argv)
 {
+	dump = argc > 1 && strcmp(argv[1], "--dump") == 0;
+	plain_fused = PlainFused();
 	printf("det_types tests\n");
+	if (plain_fused)
+		printf("Note: plain float / double a * b - c is contracted in this build (no -ffp-contract=off)\n");
 	printf("Self-test: %s (kernels %s)\n", DetTypesSelfTest() ? "PASS" : "FAIL", DetMathSelfTest() ? "PASS" : "FAIL");
 	Check(DetTypesSelfTest(), "DetTypesSelfTest()");
 	Check(DetMathSelfTest(), "DetMathSelfTest()");
