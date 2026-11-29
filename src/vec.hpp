@@ -15,6 +15,7 @@
 // Note: math.h is needed to ensure GCC's libstdc++ uses the same float overloads as other platforms
 #include <math.h>			// Float overloads (sqrt(float), cos(float) ...) at global scope
 #include <cstring>
+#include <type_traits>
 
 template <typename T>
 class Vec2;
@@ -36,37 +37,38 @@ public:
 
 	// FUNCTIONS
 	// Constructors
-	Vec2() : x(0), y(0) {}													// Constructor: initialize all to zeros
+	constexpr Vec2() : x(0), y(0) {}										// Constructor: initialize all to zeros
 	template <typename sT>
-	Vec2(const sT& bx, const sT& by) : x((T)bx), y((T)by) {}					// Constructor: x, y
-	Vec2(const Vec2<T>& b) = default;										// Constructor: copy (default, keeps Vec2 trivially copyable)
+	constexpr explicit(!std::is_convertible_v<sT, T>) Vec2(const sT& bx, const sT& by) : x((T)bx), y((T)by) {}	// Constructor: x, y
+	constexpr Vec2(const Vec2<T>& b) = default;								// Constructor: copy (default, keeps Vec2 trivially copyable)
 	Vec2(const Vec3<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy (downsize)
 	template <typename T2>
-	Vec2(const Vec2<T2>& b) { *this = b; }									// Constructor: copy (conversion)
+	explicit(!std::is_convertible_v<T2, T>) Vec2(const Vec2<T2>& b) : x(T(b.x)), y(T(b.y)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
 	// Basic Operators
-	Vec2<T>& operator =(const Vec2<T>& b) = default;						// Operator = (assignment, default)
+	constexpr Vec2<T>& operator =(const Vec2<T>& b) = default;				// Operator = (assignment, default)
 	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Vec2<T>& operator =(const Vec2<T2>& b);							// Operator = (assignment/conversion)
 	T& operator [](unsigned int i) { return v[i]; }							// Operator []
 	const T& operator [](unsigned int i)const { return v[i]; }				// Operator [] const
 	bool operator ==(const Vec2<T>& b)const;								// Operator ==
 	bool operator !=(const Vec2<T>& b)const { return !(*this == b); }		// Operator !=
 	// Vector Operators
-	Vec2<T> operator +(const Vec2<T>& b)const;								// Operator +
-	Vec2<T> operator -(const Vec2<T>& b)const;								// Operator -
-	Vec2<T> operator -()const;												// Operator - (inverse)
-	T operator %(const Vec2<T>& b)const;								// Cross Product Operator %
-	T operator *(const Vec2<T>& b)const;									// Dot Product Operator *
+	constexpr Vec2<T> operator +(const Vec2<T>& b)const;					// Operator +
+	constexpr Vec2<T> operator -(const Vec2<T>& b)const;					// Operator -
+	constexpr Vec2<T> operator -()const;									// Operator - (inverse)
+	constexpr T operator %(const Vec2<T>& b)const;							// Cross Product Operator %
+	constexpr T operator *(const Vec2<T>& b)const;							// Dot Product Operator *
 	const Vec2<T>& operator +=(const Vec2<T>& b) { return *this = *this + b; }	// Operator +=
 	const Vec2<T>& operator -=(const Vec2<T>& b) { return *this = *this - b; }	// Operator -=
 	// Scalar Operators
-	Vec2<T> operator *(T s)const;											// Operator * (scalar)
-	Vec2<T> operator /(T s)const;											// Operator / (scalar)
+	constexpr Vec2<T> operator *(T s)const;									// Operator * (scalar)
+	constexpr Vec2<T> operator /(T s)const;									// Operator / (scalar)
 	const Vec2<T>& operator *=(T s) { return *this = *this * s; }			// Operator *= (scalar)
 	const Vec2<T>& operator /=(T s) { return *this = *this / s; }			// Operator /= (scalar)
 	// Other Member Functions
-	T len()const { return sqrt(x * x + y * y); }								// Length
-	T lenSq()const { return x * x + y * y; }									// Length squared
+	constexpr T len()const { return sqrt(x * x + y * y); }					// Length
+	constexpr T lenSq()const { return x * x + y * y; }						// Length squared
 	Vec2<T> norm()const { return lenSq() != 0 ? *this / len() : *this; }	// Get normalized vector
 	const Vec2<T>& normalize() { return lenSq() != 0 ? *this /= len() : *this; }	// Normalize vector
 	T angle()const { return atan2(y, x); }									// Angle of vector (from zero)
@@ -93,14 +95,15 @@ public:
 	// Constructors
 	Vec3() : x(0), y(0), z(0) {}											// Constructor: initialize all to zeros
 	template <typename sT>
-	Vec3(const sT& bx, const sT& by, const sT& bz) : x((T)bx), y((T)by), z((T)bz) {}	// Constructor: x, y, z
+	explicit(!std::is_convertible_v<sT, T>) Vec3(const sT& bx, const sT& by, const sT& bz) : x((T)bx), y((T)by), z((T)bz) {}	// Constructor: x, y, z
 	Vec3(const Vec3<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy
 	template <typename T2>
-	Vec3(const Vec3<T2>& b) { *this = b; }									// Constructor: copy (conversion)
+	explicit(!std::is_convertible_v<T2, T>) Vec3(const Vec3<T2>& b) : x(T(b.x)), y(T(b.y)), z(T(b.z)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
 	Vec3(const Vec2<T>& b, const T& s = 0);									// Constructor: 2D vector
 	// Basic Operators
 	const Vec3<T>& operator =(const Vec3<T>& b);							// Operator =
 	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Vec3<T>& operator =(const Vec3<T2>& b);							// Operator = (assignment/conversion)
 	T& operator [](unsigned int i) { return v[i]; }							// Operator []
 	const T& operator [](unsigned int i)const { return v[i]; }				// Operator [] const
@@ -151,14 +154,15 @@ public:
 	// Constructors
 	Vec4() : x(0), y(0), z(0), w(0) {}											// Constructor: initialize all to zeros
 	template <typename sT>
-	Vec4(const sT& bx, const sT& by, const sT& bz, const sT& bw) : x((T)bx), y((T)by), z((T)bz), w((T)bw) {}	    // Constructor: x, y, z, w
+	explicit(!std::is_convertible_v<sT, T>) Vec4(const sT& bx, const sT& by, const sT& bz, const sT& bw) : x((T)bx), y((T)by), z((T)bz), w((T)bw) {}	    // Constructor: x, y, z, w
 	Vec4(const Vec4<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy
 	template <typename T2>
-	Vec4(const Vec4<T2>& b) { *this = b; }									// Constructor: copy (conversion)
+	explicit(!std::is_convertible_v<T2, T>) Vec4(const Vec4<T2>& b) : x(T(b.x)), y(T(b.y)), z(T(b.z)), w(T(b.w)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
 	Vec4(const Vec3<T>& b, const T& s = 0);									// Constructor: 3D vector
 	// Basic Operators
 	const Vec4<T>& operator =(const Vec4<T>& b);							// Operator =
 	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Vec4<T>& operator =(const Vec4<T2>& b);							// Operator = (assignment/conversion)
 	T& operator [](unsigned int i) { return v[i]; }							// Operator []
 	const T& operator [](unsigned int i)const { return v[i]; }				// Operator [] const
@@ -205,10 +209,13 @@ typedef Vec4<short> Vec4s;
 
 // Non-member functions
 template <typename T, typename sT>
-Vec2<T> operator *(sT s, const Vec2<T>& b);		// Operator scalar * Vec2<T>
+	requires std::is_convertible_v<sT, T>
+constexpr Vec2<T> operator *(sT s, const Vec2<T>& b);		// Operator scalar * Vec2<T>
 template <typename T, typename sT>
+	requires std::is_convertible_v<sT, T>
 Vec3<T> operator *(sT s, const Vec3<T>& b);		// Operator scalar * Vec3<T>
 template <typename T, typename sT>
+	requires std::is_convertible_v<sT, T>
 Vec4<T> operator *(sT s, const Vec4<T>& b);		// Operator scalar * Vec4<T>
 
 // CONSTRUCTORS
@@ -244,6 +251,7 @@ Vec4<T>::Vec4(const Vec3<T>& b, const T& s)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Vec2<T>& Vec2<T>::operator =(const Vec2<T2>& b)
 {
 	x = T(b.x);	y = T(b.y);
@@ -261,6 +269,7 @@ const Vec3<T>& Vec3<T>::operator =(const Vec3<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Vec3<T>& Vec3<T>::operator =(const Vec3<T2>& b)
 {
 	x = T(b.x);	y = T(b.y);	z = T(b.z);
@@ -278,6 +287,7 @@ const Vec4<T>& Vec4<T>::operator =(const Vec4<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Vec4<T>& Vec4<T>::operator =(const Vec4<T2>& b)
 {
 	x = T(b.x);	y = T(b.y);	z = T(b.z);	w = T(b.w);
@@ -312,7 +322,7 @@ bool Vec4<T>::operator ==(const Vec4<T>& b)const
 // Vec2
 // Operator +
 template <typename T>
-Vec2<T> Vec2<T>::operator +(const Vec2<T>& b)const
+constexpr Vec2<T> Vec2<T>::operator +(const Vec2<T>& b)const
 {
 	return Vec2<T>(x + b.x, y + b.y);
 }
@@ -334,7 +344,7 @@ Vec4<T> Vec4<T>::operator +(const Vec4<T>& b)const
 // Vec2
 // Operator -
 template <typename T>
-Vec2<T> Vec2<T>::operator -(const Vec2<T>& b)const
+constexpr Vec2<T> Vec2<T>::operator -(const Vec2<T>& b)const
 {
 	return Vec2<T>(x - b.x, y - b.y);
 }
@@ -356,7 +366,7 @@ Vec4<T> Vec4<T>::operator -(const Vec4<T>& b)const
 // Vec2
 // Operator - (inverse)
 template <typename T>
-Vec2<T> Vec2<T>::operator -()const
+constexpr Vec2<T> Vec2<T>::operator -()const
 {
 	return Vec2<T>(-x, -y);
 }
@@ -377,7 +387,7 @@ Vec4<T> Vec4<T>::operator -()const
 
 // Vec2 (special)
 template <typename T>
-T Vec2<T>::operator %(const Vec2<T>& b)const
+constexpr T Vec2<T>::operator %(const Vec2<T>& b)const
 {
 	return x * b.y - y * b.x;	// equivalent of 3D z result
 }
@@ -396,7 +406,7 @@ Vec3<T> Vec3<T>::operator %(const Vec3<T>& b)const
 // Vec2
 // Dot Product Operator *
 template <typename T>
-T Vec2<T>::operator *(const Vec2<T>& b)const
+constexpr T Vec2<T>::operator *(const Vec2<T>& b)const
 {
 	return x * b.x + y * b.y;
 }
@@ -422,7 +432,7 @@ T Vec4<T>::operator *(const Vec4<T>& b)const
 // Vec2
 // Operator * (scalar)
 template <typename T>
-Vec2<T> Vec2<T>::operator *(T s)const
+constexpr Vec2<T> Vec2<T>::operator *(T s)const
 {
 	return Vec2<T>(x * s, y * s);
 }
@@ -444,13 +454,15 @@ Vec4<T> Vec4<T>::operator *(T s)const
 // Vec2 - Non-Member Friend Operator
 // Operator * (scalar * Vec2)
 template <typename T, typename sT>
-Vec2<T> operator *(sT s, const Vec2<T>& b)
+	requires std::is_convertible_v<sT, T>
+constexpr Vec2<T> operator *(sT s, const Vec2<T>& b)
 {
 	return Vec2<T>(b.x * s, b.y * s);
 }
 // Vec3 - Non-Member Friend Operator
 // Operator * (scalar * Vec3)
 template <typename T, typename sT>
+	requires std::is_convertible_v<sT, T>
 Vec3<T> operator *(sT s, const Vec3<T>& b)
 {
 	return Vec3<T>(b.x * (T)s, b.y * T(s), b.z * (T)s);
@@ -458,6 +470,7 @@ Vec3<T> operator *(sT s, const Vec3<T>& b)
 // Vec4 - Non-Member Friend Operator
 // Operator * (scalar * Vec4)
 template <typename T, typename sT>
+	requires std::is_convertible_v<sT, T>
 Vec4<T> operator *(sT s, const Vec4<T>& b)
 {
 	return Vec4<T>(b.x * s, b.y * s, b.z * s, b.w * s);
@@ -467,7 +480,7 @@ Vec4<T> operator *(sT s, const Vec4<T>& b)
 // Vec2
 // Operator / (scalar)
 template <typename T>
-Vec2<T> Vec2<T>::operator /(T s)const
+constexpr Vec2<T> Vec2<T>::operator /(T s)const
 {
 	return Vec2<T>(x / s, y / s);
 }
@@ -505,10 +518,10 @@ T Vec2<T>::angle(const Vec2<T>& b)const
 			return acos(div);
 		else if (div > T(1))
 			// TODO: exception handling
-			return acos(1);
+			return acos(T(1));
 		else
 			// TODO: exception handling
-			return acos(-1);
+			return acos(T(-1));
 	}
 	else
 	{

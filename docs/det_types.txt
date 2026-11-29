@@ -6,5 +6,6 @@ Kernels and their own results: src/det_math.hpp, docs/det_math_results.txt.
 STATUS
   DONE:      1) types, operators, conversions, traits, numeric_limits, operator self-test, tests
              2) maths overloads (ours + exact system wrappers, constexpr versions of the exact ones), tests
-  NOT DONE:  3) Vec / Mat / Quat with d-types; 4) cross-compiler fingerprints and contraction
+             3) Vec / Mat / Quat / math_misc with d-types (changes to vec.hpp, mat.hpp, quat.hpp), tests, fingerprint
+  NOT DONE:  4) cross-compiler fingerprints and contraction
              findings; 5) benchmark; 6) full docs, Windows notes; phone

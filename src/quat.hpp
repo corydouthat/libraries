@@ -13,6 +13,7 @@
 #define _USE_MATH_DEFINES	// For PI definition
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 
 #include "vec.hpp"
 #include "mat.hpp"
@@ -45,11 +46,12 @@ public:
     Quat(const T& a2, const T& b2, const T& c2, const T& d2) : a(a2), b(b2), c(c2), d(d2) {}	    // Constructor: a, bi, cj, dk
     Quat(const Quat<T>& b2) { memcpy(this, &b2, sizeof(*this)); }			// Constructor: copy
     template <typename T2>
-    Quat(const Quat<T2>& b2) { *this = b2; }								// Constructor: copy (conversion)
+    explicit(!std::is_convertible_v<T2, T>) Quat(const Quat<T2>& b2) : a(T(b2.a)), b(T(b2.b)), c(T(b2.c)), d(T(b2.d)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
 
     // Basic Operators
     const Quat<T>& operator =(const Quat<T>& b);							// Operator =
     template <typename T2>
+        requires std::is_convertible_v<T2, T>
     const Quat<T>& operator =(const Quat<T2>& b);							// Operator = (assignment/conversion)
     T& operator [](unsigned int i) { return v[i]; }							// Operator []
     const T& operator [](unsigned int i)const { return v[i]; }				// Operator [] const
@@ -166,6 +168,7 @@ const Quat<T>& Quat<T>::operator =(const Quat<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Quat<T>& Quat<T>::operator =(const Quat<T2>& qb)
 {
 	a = T(qb.a);
@@ -393,18 +396,18 @@ Vec3<T> Quat<T>::toEuler()const
 	// roll (x-axis rotation)
 	T t0 = T(2.0) * (a * b + c * d);
 	T t1 = T(1.0) - T(2.0) * (b * b + csqr);
-	temp.x = std::atan2(t0, t1);
+	temp.x = atan2(t0, t1);
 
 	// pitch (y-axis rotation)
 	T t2 = T(2.0) * (a * c - d * b);
 	t2 = t2 > T(1.0) ? T(1.0) : t2;
 	t2 = t2 < T(-1.0) ? T(-1.0) : t2;
-	temp.y = std::asin(t2);
+	temp.y = asin(t2);
 
 	// yaw (z-axis rotation)
 	T t3 = T(2.0) * (a * d + b * c);
 	T t4 = T(1.0) - T(2.0) * (csqr + d * d);
-	temp.z = std::atan2(t3, t4);
+	temp.z = atan2(t3, t4);
 
 	return temp;
 }

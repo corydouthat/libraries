@@ -3,7 +3,9 @@
 // Deterministic Number Types - tests
 // Checks det_types.hpp: dfloat / ddouble operators and conversions (including, at compile time, that the forbidden
 // conversions do not compile), traits, numeric_limits, the maths functions (every one against the kernel or the C
-// library, bit for bit; the constant-expression versions of the exact functions at their edges), the self-test.
+// library, bit for bit; the constant-expression versions of the exact functions at their edges), Vec / Mat / Quat /
+// math_misc instantiated on dfloat and ddouble (against float / double, against the same operations by hand, and a
+// FINGERPRINT of the exact bits, the same on every platform), a constant-expression Vec2<dfloat> rotation, the self-test.
 //	test_det_types                       (exit code 1 on any failure)
 // Build without CMake (from the repo root):
 //	g++ -std=c++20 -O2 -ffp-contract=off -Isrc tests/test_det_types.cpp -o test_det_types
@@ -19,6 +21,10 @@
 #include <limits>
 
 #include "det_types.hpp"
+#include "vec.hpp"
+#include "mat.hpp"
+#include "quat.hpp"
+#include "math_misc.hpp"
 
 static int fails = 0, checks = 0;
 
@@ -345,6 +351,217 @@ static void Functions()
 	printf("  %d checks failed\n", fails - before);
 }
 
+// -- Templates: Vec, Mat, Quat, math_misc on d-types ---------------------------------------------------------------------
+
+// Conversions between instantiations follow the element type: out of a d-type explicit only
+static_assert(!std::is_convertible_v<Vec2<dfloat>, Vec2f> && std::is_constructible_v<Vec2f, Vec2<dfloat>>);
+static_assert(std::is_convertible_v<Vec2f, Vec2<dfloat>> && std::is_convertible_v<Vec2d, Vec2f>);	// (unchanged)
+static_assert(!std::is_convertible_v<Vec3<ddouble>, Vec3d> && std::is_constructible_v<Vec3d, Vec3<ddouble>>);
+static_assert(!std::is_convertible_v<Vec4<dfloat>, Vec4f> && std::is_constructible_v<Vec4f, Vec4<dfloat>>);
+static_assert(!std::is_convertible_v<Quat<dfloat>, Quatf> && std::is_constructible_v<Quatf, Quat<dfloat>>);
+static_assert(!std::is_convertible_v<Mat3<dfloat>, Mat3f> && std::is_constructible_v<Mat3f, Mat3<dfloat>>);
+static_assert(!std::is_convertible_v<Vec2<ddouble>, Vec2<dfloat>> && std::is_convertible_v<Vec2<dfloat>, Vec2<ddouble>>);
+static_assert(!Assign<Vec2f&, Vec2<dfloat>> && !Assign<Vec3f&, Vec3<dfloat>> && !Assign<Vec4f&, Vec4<dfloat>>);
+static_assert(!Assign<Quatf&, Quat<dfloat>> && !Assign<Mat2f&, Mat2<dfloat>> && !Assign<Mat3f&, Mat3<dfloat>> &&
+	!Assign<Mat4f&, Mat4<dfloat>>);
+static_assert(Assign<Vec2f&, Vec2d> && Assign<Mat3f&, Mat3d> && Assign<Vec2<dfloat>&, Vec2f> && Assign<Quatd&, Quatf>);
+template <typename A, typename B>
+concept Multiplies = requires(A a, B b) { a * b; };
+static_assert(!Multiplies<dfloat, Vec2f> && !Multiplies<Vec2f, dfloat> && !Multiplies<dfloat, Vec3f>);
+static_assert(Multiplies<float, Vec2<dfloat>> && Multiplies<Vec3<dfloat>, double> && Multiplies<double, Vec2f>);
+static_assert(!std::is_convertible_v<Vec2<dfloat>, Vec2i> && std::is_trivially_copyable_v<Vec2<dfloat>>);
+
+// Constant expression: a Vec2<dfloat> rotated by sincos, at compile time
+constexpr Vec2<dfloat> RotateC(Vec2<dfloat> p, dfloat a)
+{
+	dfloat s = 0, c = 0;
+
+	sincos(a, &s, &c);
+	return p * c + Vec2<dfloat>(-p.y, p.x) * s;
+}
+constexpr float RotateRawX(float x, float y, float a)
+{
+	float s = 0, c = 0;
+
+	DetSinCos(a, &s, &c);
+	return x * c + -y * s;
+}
+constexpr Vec2<dfloat> ROT_C = RotateC(Vec2<dfloat>(3, 4), 0.5);
+static_assert(DetBits(ROT_C.x) == 0x3F370D38u && DetBits(ROT_C.y) == 0x409E5AFDu);
+static_assert(DetBits(ROT_C.x) == DetBits(RotateRawX(3, 4, 0.5f)));
+static_assert(ROT_C.len() > 4.9999 && ROT_C.len() < 5.0001 && (ROT_C * Vec2<dfloat>(1, 0)) == ROT_C.x && (Vec2<dfloat>(1, 0) % ROT_C) == ROT_C.y);
+
+// Results of every member that uses a maths function, as raw doubles (for comparison) and hashed bits (fingerprint)
+template <typename T>
+struct detResults
+{
+	double v[400];
+	int n = 0;
+	detHash hash;
+
+	void add(T x)
+	{
+		v[n++] = (double)x;
+		hash.add((uint64_t)DetBits(DetRaw<T>(x)));
+	}
+	void add(const Vec2<T>& a) { add(a.x); add(a.y); }
+	void add(const Vec3<T>& a) { add(a.x); add(a.y); add(a.z); }
+	void add(const Quat<T>& q) { add(q.a); add(q.b); add(q.c); add(q.d); }
+	void add(const Mat2<T>& m) { for (int i = 0; i < 4; i++) add(m.getData()[i]); }
+	void add(const Mat3<T>& m) { for (int i = 0; i < 9; i++) add(m.getData()[i]); }
+	void add(const Mat4<T>& m) { for (int i = 0; i < 16; i++) add(m.getData()[i]); }
+};
+
+template <typename T>
+static void TemplateResults(detResults<T>* r)
+{
+	Vec2<T> a(T(3.25), T(-1.5)), b(T(-0.75), T(2.5));
+	Vec3<T> p(T(1.5), T(-2.25), T(0.5)), q(T(-0.5), T(1.25), T(2.0)), axis(T(0.3), T(-0.4), T(0.7));
+	T x1, x2;
+
+	// Vec2, Vec3, Vec4
+	r->add(a.len());	r->add(a.norm());	r->add(a.angle());	r->add(a.angle(b));	r->add(Vec2<T>::angle(b, a));
+	r->add(Vec2<T>(1, 0).angle(Vec2<T>(1, 0)));	r->add(Vec2<T>(1, 0).angle(Vec2<T>(-1, 0)));
+	r->add(p.len());	r->add(p.norm());	r->add(p.angle(q));	r->add(p % q);	r->add(Vec3<T>::perpendicular(p, q));
+	r->add(Vec3<T>::perpendicular(p, p * T(2)));	r->add(Vec4<T>(p, T(1.5)).len());	r->add(Vec4<T>(p, 2).norm().xyz());
+	// Mat2, Mat3, Mat4
+	r->add(Mat2<T>::rot(T(0.7)));	r->add(Mat2<T>::rot(T(-2.9)) * a);	r->add(Mat2<T>::rot(T(1.1)).inv());
+	r->add(Mat3<T>::transf(T(0.4), T(2), T(-3)));	r->add(Mat3<T>::transf(T(0.4), T(2), T(-3)) * a);
+	r->add(Mat3<T>::rot(axis));	r->add(Mat3<T>::rot(T(1.3), axis.norm()));	r->add(Mat3<T>::rot(p, q));
+	r->add(Mat3<T>::rot(p, -p));	r->add(Mat3<T>::rot(axis).inv());	r->add(Mat3<T>::rot(axis).det());
+	Mat3<T> rot, m = Mat3<T>::rot(axis) * Mat3<T>::scale(Vec3<T>(T(2), T(3), T(0.5)));
+	Vec3<T> scale;
+	m.decomposeRotScale(&rot, &scale);
+	r->add(rot);	r->add(scale);	r->add(Mat3<T>::chgBasis(m, Mat3<T>::rot(q)));
+	r->add(Mat4<T>::projPerspective(T(1.2), T(16.0 / 9.0), T(0.1), T(100), false));
+	r->add(Mat4<T>::projPerspective(T(0.9), T(1.5), T(0.5), T(50), true));
+	r->add(Mat4<T>::projOrtho(T(-2), T(3), T(-1), T(4), T(0.1), T(10)));	r->add(Mat4<T>::transf(Mat3<T>::rot(axis), p).inv());
+	// Quat
+	Quat<T> qa(T(0.9), axis), qb(T(-2.1), q), qc = Quat<T>::fromEuler(p);
+	r->add(qa);	r->add(qb);	r->add(qc);	r->add(qa.toEuler());	r->add(qb.toEuler());	r->add(qa * qb);
+	r->add(qa.rotate(p));	r->add(qa * q);	r->add(qa.qexp());	r->add(qa.qln());	r->add(qa.qpow(T(0.3)));
+	r->add(Quat<T>::slerp(qa, qb, T(0.25)));	r->add(Quat<T>::slerp(qa, qc, T(0.8)));	r->add(qb.norm());	r->add(qb.unit());
+	r->add(Mat3<T>::rot(qa));	r->add(Quat<T>::fromMat3(Mat3<T>::rot(qa)));	r->add(Quat<T>::fromMat3(Mat3<T>::rot(T(3), axis.norm())));
+	r->add(Mat4<T>::transf(qb, p));
+	// math_misc
+	r->add(SolveQuadratic(T(1.5), T(-4), T(-2.5), &x1, &x2) ? x1 : T(0));	r->add(x2);
+	T A[25], B[5], X[5];
+	for (int i = 0; i < 25; i++)
+		A[i] = T((i * 7 % 11) - 5) * T(0.5) + (i % 6 == 0 ? T(4) : T(0));
+	for (int i = 0; i < 5; i++)
+		B[i] = T(i) - T(1.5);
+	r->add(Determinant(A, 5));
+	r->add(SolveGaussElim(A, B, 5, X) ? X[4] : T(0));	r->add(X[0]);	r->add(X[2]);
+	r->add(SolveCramer(A, B, 4, X) ? X[1] : T(0));
+	r->add(CalcTriangleArea(p, q, axis));	r->add(CalcBarycentricCoefficients(p * T(0.3), p, q, axis));
+	Vec3<T> centre;
+	r->add(CalcTriangleBoundSphere(p, q, axis, &centre));	r->add(centre);	r->add(clamp(T(1.7), T(-1), T(1)));
+	ArrayMat<T> am(3, 3, T(2.5));
+	am.set(1, 1, T(-0.5));
+	r->add((am * am).get(1, 1));	r->add(ArrayMat<T>::dotProduct(am, am));	r->add(isnan(am.get(5, 5)) ? T(1) : T(0));
+}
+
+// The same operations by hand on the raw type with the det_math kernels: the wrapper adds nothing
+template <typename R>
+static bool ByHandSame()
+{
+	typedef detReal<R> T;
+	bool ok = true;
+	R th = (R)0.7;
+	Mat2<T> m2 = Mat2<T>::rot(T(th));
+	Vec2<T> a(T(3.25), T(-1.5)), b(T(-0.75), T(2.5));
+	Vec3<T> axis(T(0.3), T(-0.4), T(0.7));
+	R ax = (R)3.25, ay = (R)-1.5, bx = (R)-0.75, by = (R)2.5;
+
+	ok = ok && DetBits(m2.get(0, 0)) == DetBits(DetCos(th)) && DetBits(m2.get(0, 1)) == DetBits(DetSin(th));
+	ok = ok && DetBits(m2.get(1, 0)) == DetBits(-DetSin(th)) && DetBits(m2.get(1, 1)) == DetBits(DetCos(th));
+	ok = ok && DetBits(a.angle()) == DetBits(DetAtan2(ay, ax)) && DetBits(a.len()) == DetBits(std::sqrt(ax * ax + ay * ay));
+	R den = std::sqrt(ax * ax + ay * ay) * std::sqrt(bx * bx + by * by);
+	ok = ok && DetBits(a.angle(b)) == DetBits(DetAcos((ax * bx + ay * by) / den));
+	// Quat from axis-angle: cos / sin of the half angle, the normalised axis
+	R n = std::sqrt((R)0.3 * (R)0.3 + (R)-0.4 * (R)-0.4 + (R)0.7 * (R)0.7);
+	R h = (R)0.9 / 2, s = DetSin(h);
+	Quat<T> q(T(0.9), axis);
+	ok = ok && DetBits(q.a) == DetBits(DetCos(h)) && DetBits(q.b) == DetBits(s * ((R)0.3 / n)) &&
+		DetBits(q.c) == DetBits(s * ((R)-0.4 / n)) && DetBits(q.d) == DetBits(s * ((R)0.7 / n));
+	// toEuler roll: atan2(2 (a b + c d), 1 - 2 (b^2 + c^2))
+	R qa = q.a.raw(), qb = q.b.raw(), qc = q.c.raw(), qd = q.d.raw();
+	R roll = DetAtan2((R)2 * (qa * qb + qc * qd), (R)1 - (R)2 * (qb * qb + qc * qc));
+	R pitch = DetAsin((R)2 * (qa * qc - qd * qb));
+	ok = ok && DetBits(q.toEuler().x) == DetBits(roll) && DetBits(q.toEuler().y) == DetBits(pitch);
+	// Perspective: f = 1 / tan(fov / 2)
+	Mat4<T> pm = Mat4<T>::projPerspective(T(1.2), T(1.5), T(0.1), T(100), false);
+	R f = (R)1 / DetTan((R)1.2 / (R)2);
+	ok = ok && DetBits(pm.get(0, 0)) == DetBits(f / (R)1.5) && DetBits(pm.get(1, 1)) == DetBits(f);
+
+	return ok;
+}
+
+// Expected fingerprints of TemplateResults (GCC -O2 x86-64; every platform must give these)
+static const uint64_t EXPECTED_TEMPLATES_F = 0x2ac1ac96d6892405ull;
+static const uint64_t EXPECTED_TEMPLATES_D = 0x17f039d102384916ull;
+uint64_t templates_hash_f = 0, templates_hash_d = 0;
+
+static void Templates()
+{
+	printf("Templates (Vec, Mat, Quat, math_misc)\n");
+	int before = fails;
+	static detResults<dfloat> rdf;
+	static detResults<float> rf;
+	static detResults<ddouble> rdd;
+	static detResults<double> rd;
+	bool ok_f = true, ok_d = true;
+	double worst_f = 0, worst_d = 0;
+
+	TemplateResults(&rdf);
+	TemplateResults(&rf);
+	TemplateResults(&rdd);
+	TemplateResults(&rd);
+	Check(rdf.n == rf.n && rdd.n == rd.n && rdf.n == rdd.n, "same number of results");
+	// against the float / double instantiation: relative to the result's scale (1 where smaller)
+	for (int i = 0; i < rdf.n; i++)
+	{
+		double ef = std::fabs(rdf.v[i] - rf.v[i]) / std::fmax(1.0, std::fabs(rf.v[i]));
+		double ed = std::fabs(rdd.v[i] - rd.v[i]) / std::fmax(1.0, std::fabs(rd.v[i]));
+
+		worst_f = std::fmax(worst_f, ef);
+		worst_d = std::fmax(worst_d, ed);
+		if (!(ef <= 1e-5))
+		{
+			printf("  result %d: dfloat %.9g float %.9g\n", i, rdf.v[i], rf.v[i]);
+			ok_f = false;
+		}
+		if (!(ed <= 1e-13))
+		{
+			printf("  result %d: ddouble %.17g double %.17g\n", i, rdd.v[i], rd.v[i]);
+			ok_d = false;
+		}
+	}
+	printf("  %d results each; largest difference from the float / double instantiation: dfloat %.3g, ddouble %.3g\n",
+		rdf.n, worst_f, worst_d);
+	Check(ok_f, "Vec / Mat / Quat <dfloat> within 1e-5 of <float>");
+	Check(ok_d, "Vec / Mat / Quat <ddouble> within 1e-13 of <double>");
+	Check(ByHandSame<float>(), "dfloat members = the same operations by hand on float with the kernels");
+	Check(ByHandSame<double>(), "ddouble members = the same operations by hand on double with the kernels");
+	// conversions at the boundary
+	Vec2<dfloat> vd(dfloat(0.1), dfloat(2));
+	Vec2f vf(vd);
+	Mat3f mf(Mat3<dfloat>::rot(Vec3<dfloat>(0.1, 0.2, 0.3)));
+	Check(vf.x == 0.1f && vf.y == 2 && mf.get(2, 2) == Mat3<dfloat>::rot(Vec3<dfloat>(0.1, 0.2, 0.3)).get(2, 2).raw(),
+		"explicit conversion Vec2<dfloat> -> Vec2f, Mat3<dfloat> -> Mat3f");
+	templates_hash_f = rdf.hash.h;
+	templates_hash_d = rdd.hash.h;
+	printf("  FP templates dfloat  %016llx %s\n", (unsigned long long)templates_hash_f, EXPECTED_TEMPLATES_F == 0 ?
+		"(no expected value)" : EXPECTED_TEMPLATES_F == templates_hash_f ? "SAME" : "DIFFERENT");
+	printf("  FP templates ddouble %016llx %s\n", (unsigned long long)templates_hash_d, EXPECTED_TEMPLATES_D == 0 ?
+		"(no expected value)" : EXPECTED_TEMPLATES_D == templates_hash_d ? "SAME" : "DIFFERENT");
+	if (EXPECTED_TEMPLATES_F != 0)
+		Check(EXPECTED_TEMPLATES_F == templates_hash_f, "fingerprint templates dfloat");
+	if (EXPECTED_TEMPLATES_D != 0)
+		Check(EXPECTED_TEMPLATES_D == templates_hash_d, "fingerprint templates ddouble");
+	printf("  %d checks failed\n", fails - before);
+}
+
 int main()
 {
 	printf("det_types tests\n");
@@ -353,6 +570,7 @@ int main()
 	Check(DetMathSelfTest(), "DetMathSelfTest()");
 	Operators();
 	Functions();
+	Templates();
 	printf("%s: %d failures (%d checks)\n", fails ? "FAILED" : "PASSED", fails, checks);
 
 	return fails ? 1 : 0;
