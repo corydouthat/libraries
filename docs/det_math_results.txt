@@ -8,9 +8,9 @@ tools/run_on_phone.sh (the arm64 builds on an Android phone).
 STATUS
   done:     all functions, float and double: DetSin DetCos DetSinCos DetTan DetAtan DetAtan2 DetAsin DetAcos DetExp
             DetLog DetPow DetCbrt; constexpr (static_assert table); DetMathSelfTest(); tests; compiler matrix on x86-64
-  done too: benchmarks (PC), whole-simulation timing (PC, like for like), call counts, exhaustive float sin
+  done too: benchmarks (PC), whole-simulation timing (PC, like for like), call counts, exhaustive float (all one-argument functions)
   not yet:  phone - no adb device was listed, so nothing ran on arm64 (builds and tools/run_on_phone.sh are ready);
-            exhaustive float cos / tan (25 min each; the sweeps cover them); MSVC (not available here)
+            MSVC (not available here)
 
 ACCURACY (tests/test_det_math.cpp --accuracy, GCC 16 -O2, x86-64)
   Reference: float - the C library's (glibc 2.42) double function of the float input, rounded to float; where that
@@ -94,8 +94,17 @@ WINDOWS / MSVC (not run here - what to run, what to expect)
     - intrinsics: none used; no libm call except sqrt, so the CRT's own sin / cos / atan2 never enter.
 
 EXHAUSTIVE (every one of the 2^32 float inputs, test_det_math --exhaustive)
-  sin   float  max 0.500 ulp, correctly rounded 99.999998 % (72 of 4294967296 not; each within 0.5 + 2^-20 ulp)
-  (others: see below when run)
+  function  max ulp  not correctly rounded (of 4294967296)
+  sin       0.500    72
+  cos       0.500    44
+  tan       0.500    106
+  atan      0.500    2
+  asin      0.500    0
+  acos      0.500    2
+  exp       0.500    20
+  log       0.500    5
+  cbrt      0.500    0
+  (DetSinCos is the same code as sin / cos. atan2 and pow have two arguments: sweeps only.)
 
 BENCHMARK (tests/bench_det_math.cpp, ns per call, median of 9; Intel i3-8109U 3.0 GHz, Linux; -O3 -ffp-contract=off)
   Columns: platform float, ours float, ratio, platform double, ours double, ratio. "sin+cos": two platform calls
@@ -195,7 +204,7 @@ WHOLE SIMULATION (Planet Tanks test_netgame --replay, GCC -O3 as tools/xbuild/bu
      fm_pp      sincosf 8.1   atan2f 9.5  powf 7.0  pow 1.43  sincos 0.5  cbrt 1.0  expf 0.40
      x ns per call (GCC table): fc_pp_hit ~0.82 us of maths per step with ours vs ~0.40 us with glibc, against a
      step of 277 us (2.495 s / 9000): ours 0.29 % of the step, +0.15 % over glibc. tw_pp_hit (1.23 ms / step):
-     ours ~0.07 %. The heaviest per step here is fm_pp's (0.92 us ours vs 0.42) on 334 us: 0.28 %, +0.15 %.
+     ours ~0.07 %. fm_pp: ~0.62 us ours vs ~0.30 us glibc on 334 us: 0.19 %, +0.10 %.
   Answer for the PC: negligible - about 0.1-0.2 % of a step more than glibc, below what replays can resolve.
   Phone: not measured (no device). Expectation only: bionic arm64's float functions are of a similar speed to ours
   on x86-64 bionic (ours were faster than bionic's sinf / cosf there), so also negligible - to be confirmed with
