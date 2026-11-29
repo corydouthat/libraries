@@ -8,7 +8,8 @@
 // against GCC's libquadmath (113-bit). The reference parts are only built with DET_TEST_QUAD (GCC on x86-64).
 //	test_det_math                       specials, identities, self-test, fingerprint (exit code 1 on any failure)
 //	test_det_math --accuracy [SCALE]    + accuracy sweeps (SCALE multiplies the point counts, default 1)
-//	test_det_math --exhaustive          + every float input of the one-argument float functions (minutes)
+//	test_det_math --exhaustive [LIST]   + every float input of the one-argument float functions (LIST: names,
+//	                                    e.g. "atan,exp"; the trigonometric ones take ~25 min each on 4 threads)
 // Build without CMake (from the repo root):
 //	g++ -std=c++20 -O2 -ffp-contract=off -DDET_TEST_QUAD -Isrc tests/test_det_math.cpp /usr/lib64/libquadmath.so.0
 //		-o test_det_math
@@ -1074,7 +1075,7 @@ static void Accuracy(int scale)
 }
 
 // Every float (one-argument float functions), 4 threads
-static void Exhaustive()
+static void Exhaustive(const char* only)
 {
 	printf("Exhaustive (every float input)\n");
 	for (int i = 0; i < FUNCS1_COUNT; i++)
@@ -1083,7 +1084,7 @@ static void Exhaustive()
 		detAcc parts[4];
 		std::thread th[4];
 
-		if (!fn.f)
+		if (!fn.f || (only && !strstr(only, fn.name)))
 			continue;
 		for (int t = 0; t < 4; t++)
 			th[t] = std::thread([&, t]()
@@ -1111,6 +1112,7 @@ static void Exhaustive()
 int main(int argc, char** argv)
 {
 	bool accuracy = false, exhaustive = false;
+	const char* only = nullptr;
 	int scale = 1;
 
 	for (int i = 1; i < argc; i++)
@@ -1122,7 +1124,11 @@ int main(int argc, char** argv)
 				scale = atoi(argv[++i]);
 		}
 		else if (strcmp(argv[i], "--exhaustive") == 0)
+		{
 			exhaustive = true;
+			if (i + 1 < argc && argv[i + 1][0] != '-')
+				only = argv[++i];
+		}
 	}
 	printf("det_math tests\n");
 	printf("Self-test: %s\n", DetMathSelfTest() ? "PASS" : "FAIL");
@@ -1134,7 +1140,7 @@ int main(int argc, char** argv)
 	if (accuracy)
 		Accuracy(scale);
 	if (exhaustive)
-		Exhaustive();
+		Exhaustive(only);
 #else
 	if (accuracy || exhaustive)
 		printf("--accuracy / --exhaustive need a DET_TEST_QUAD build (GCC, libquadmath)\n");

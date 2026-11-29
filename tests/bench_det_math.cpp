@@ -35,6 +35,10 @@ constexpr double TARGET_S = 0.02;		// Seconds per repetition (about)
 static float fa[N], fb[N];
 static double da[N], db[N];
 static volatile uint64_t sink;
+static const float* volatile pf = fa;
+static const float* volatile pf2 = fb;
+static const double* volatile pd = da;
+static const double* volatile pd2 = db;
 
 // SplitMix64
 static uint64_t rng_state = 42;
@@ -137,8 +141,12 @@ static double Loop1F(F f)
 		uint32_t acc = 0;
 
 		for (int r = 0; r < reps; r++)
+		{
+			const float* a = pf;		// read through a volatile pointer: the compiler cannot reuse a pass's results
+
 			for (int i = 0; i < N; i++)
-				acc ^= DetBits(f(fa[i]));
+				acc ^= DetBits(f(a[i]));
+		}
 		sink = acc;
 	});
 }
@@ -151,8 +159,12 @@ static double Loop1D(F f)
 		uint64_t acc = 0;
 
 		for (int r = 0; r < reps; r++)
+		{
+			const double* a = pd;
+
 			for (int i = 0; i < N; i++)
-				acc ^= DetBits(f(da[i]));
+				acc ^= DetBits(f(a[i]));
+		}
 		sink = acc;
 	});
 }
@@ -165,8 +177,13 @@ static double Loop2F(F f)
 		uint32_t acc = 0;
 
 		for (int r = 0; r < reps; r++)
+		{
+			const float* a = pf;
+			const float* b = pf2;
+
 			for (int i = 0; i < N; i++)
-				acc ^= DetBits(f(fa[i], fb[i]));
+				acc ^= DetBits(f(a[i], b[i]));
+		}
 		sink = acc;
 	});
 }
@@ -179,8 +196,13 @@ static double Loop2D(F f)
 		uint64_t acc = 0;
 
 		for (int r = 0; r < reps; r++)
+		{
+			const double* a = pd;
+			const double* b = pd2;
+
 			for (int i = 0; i < N; i++)
-				acc ^= DetBits(f(da[i], db[i]));
+				acc ^= DetBits(f(a[i], b[i]));
+		}
 		sink = acc;
 	});
 }

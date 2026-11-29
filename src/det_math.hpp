@@ -191,6 +191,8 @@ constexpr bool DetIsNan(double x) { return (DetBits(x) & 0x7FFFFFFFFFFFFFFFull) 
 constexpr bool DetIsNan(float x) { return (DetBits(x) & 0x7FFFFFFFu) > 0x7F800000u; }
 constexpr bool DetIsInf(double x) { return (DetBits(x) & 0x7FFFFFFFFFFFFFFFull) == 0x7FF0000000000000ull; }
 constexpr bool DetIsInf(float x) { return (DetBits(x) & 0x7FFFFFFFu) == 0x7F800000u; }
+constexpr bool DetIsNanOrInf(float x) { return (DetBits(x) & 0x7F800000u) == 0x7F800000u; }
+constexpr bool DetIsNanOrInf(double x) { return (DetBits(x) & 0x7FF0000000000000ull) == 0x7FF0000000000000ull; }
 constexpr bool DetSignBit(double x) { return (DetBits(x) >> 63) != 0; }
 constexpr bool DetSignBit(float x) { return (DetBits(x) >> 31) != 0; }
 constexpr double DetAbs(double x) { return DetFromBitsD(DetBits(x) & 0x7FFFFFFFFFFFFFFFull); }
@@ -492,11 +494,7 @@ constexpr int DetReduce(float x, double* r)
 	double ax = DetAbs(xd);
 	double k, lo;
 
-	if (ax <= DET_PIO4_D)
-	{
-		*r = xd;
-		return 0;
-	}
+	// Note: no separate branch for |x| <= pi/4 (an unpredictable one for angles in [-pi, pi]): k = 0 gives r = x
 	if (ax < DET_MEDIUM_TRIG)
 	{
 		k = DetRoundInt(xd * DET_INV_PIO2);
@@ -507,14 +505,17 @@ constexpr int DetReduce(float x, double* r)
 	return DetReduceHuge(xd, r, &lo);
 }
 
-// sin and cos of x from those of r, x = k pi/2 + r (q = k mod 4)
+// sin and cos of x from those of r, x = k pi/2 + r (q = k mod 4): q 1 and 3 swap them, signs by quadrant.
+// Branch-free on the bits (exact): the quadrant of an angle in [-pi, pi] is unpredictable for a branch.
 constexpr void DetQuadrant(int q, double s, double c, double* sin_x, double* cos_x)
 {
-	double a = (q & 1) ? c : s;
-	double b = (q & 1) ? s : c;
+	uint64_t bs = DetBits(s), bc = DetBits(c);
+	uint64_t swap = (uint64_t)0 - (uint64_t)(q & 1);					// all ones: swap
+	uint64_t a = bs ^ ((bs ^ bc) & swap);
+	uint64_t b = bc ^ ((bs ^ bc) & swap);
 
-	*sin_x = (q & 2) ? -a : a;
-	*cos_x = ((q + 1) & 2) ? -b : b;
+	*sin_x = DetFromBitsD(a ^ ((uint64_t)(q & 2) << 62));				// q 2, 3: -
+	*cos_x = DetFromBitsD(b ^ ((uint64_t)((q + 1) & 2) << 62));		// q 1, 2: -
 }
 
 // -- sin, cos, tan: float ------------------------------------------------------------------------------------------------
@@ -526,7 +527,7 @@ constexpr void DetSinCos(float x, float* s, float* c)
 	double r, z, ps, pc, so, co;
 	int q;
 
-	if (DetIsNan(x) || DetIsInf(x))
+	if (DetIsNanOrInf(x))
 	{
 		*s = DetNanF();
 		*c = DetNanF();
@@ -563,7 +564,7 @@ constexpr float DetTan(float x)
 	double r, z, ps, pc;
 	int q;
 
-	if (DetIsNan(x) || DetIsInf(x))
+	if (DetIsNanOrInf(x))
 		return DetNanF();
 	q = DetReduce(x, &r);
 	z = r * r;
@@ -598,7 +599,7 @@ constexpr void DetSinCos(double x, double* s, double* c)
 	double r, r_lo, sh, sl, ch, cl;
 	int q;
 
-	if (DetIsNan(x) || DetIsInf(x))
+	if (DetIsNanOrInf(x))
 	{
 		*s = DetNanD();
 		*c = DetNanD();
@@ -666,7 +667,7 @@ constexpr double DetTan(double x)
 	double r, r_lo, sh, sl, ch, cl, nh, nl, dh, dl, t, p, pe, t_lo;
 	int q;
 
-	if (DetIsNan(x) || DetIsInf(x))
+	if (DetIsNanOrInf(x))
 		return DetNanD();
 	if (DetAbs(x) < DET_TINY_TRIG)
 		return x;
@@ -1099,6 +1100,28 @@ constexpr float DetLog(float x)
 	return (float)((double)e * DET_LN2_1 + ((double)e * DET_LN2_2 + (2.0 * s + (s * z) * DetPoly(DET_LOG_F, z))));
 }
 
+// log in plain double arithmetic for float pow: x > 0 finite, a float's value; relative error ~2^-52
+constexpr double DetLogKernelF(double x)
+{
+	DET_MATH_STRICT
+	uint64_t b = DetBits(x);
+	int e = (int)(b >> 52) - 1023;
+	double m = DetFromBitsD((b & 0xFFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+	double f, s, z;
+
+	if (m > DET_SQRT2)
+	{
+		m = 0.5 * m;
+		e++;
+	}
+	f = m - 1.0;
+	s = f / (2.0 + f);
+	z = s * s;
+
+	return (double)e * DET_LN2_1 + ((double)e * DET_LN2_2 + (2.0 * s + (s * z) * (DET_TWO_THIRDS_HI +
+		z * DetPoly(DET_LOG_D, z))));
+}
+
 // -- pow -----------------------------------------------------------------------------------------------------------------
 // pow(x, y) = exp(y log x): log as a double-double, the product as a double-double (Dekker), exp of it. Special cases
 // as C Annex F; a negative x with an integer y gives the sign of x^|y|'s parity.
@@ -1201,14 +1224,13 @@ constexpr double DetPow(double x, double y)
 constexpr float DetPow(float x, float y)
 {
 	DET_MATH_STRICT
-	double lh, ll, t;
+	double t;
 	float r;
 	bool negate;
 
 	if (DetPowSpecial(x, y, DetNanF(), DetInfF(), &r, &negate))
 		return r;
-	DetLogKernel(DetAbs((double)x), false, &lh, &ll);
-	t = (double)y * lh;
+	t = (double)y * DetLogKernelF(DetAbs((double)x));
 	if (t > (double)DET_EXPF_OVER)
 		r = DetInfF();
 	else if (t < (double)DET_EXPF_UNDER)
