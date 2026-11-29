@@ -269,14 +269,363 @@ public:
 	static constexpr detReal<R> denorm_min() noexcept { return std::numeric_limits<R>::denorm_min(); }
 };
 
+// -- Exact functions of the raw types, as constant expressions -----------------------------------------------------------
+// The C library's floor / ceil / trunc / round / fmod / sqrt are exactly specified (one correct result for every
+// input) but not constexpr before C++23; these give the same results by integer operations on the bits, for constant
+// evaluation (the test checks them against the C library's on many inputs, specials included).
+
+template <typename R>
+struct detRawInfo;
+template <>
+struct detRawInfo<float>
+{
+	typedef uint32_t bits_type;
+	static constexpr int MANT = 23, BIAS = 127, EXP_MAX = 255;
+};
+template <>
+struct detRawInfo<double>
+{
+	typedef uint64_t bits_type;
+	static constexpr int MANT = 52, BIAS = 1023, EXP_MAX = 2047;
+};
+
+// Raw value from bits (float or double)
+template <typename R>
+constexpr R DetRawFromBits(typename detRawInfo<R>::bits_type b)
+{
+	return std::bit_cast<R>(b);
+}
+
+// copysign: magnitude of x, sign of y
+template <typename R>
+constexpr R DetCopySign(R x, R y)
+{
+	typedef detRawInfo<R> I;
+	typedef typename I::bits_type B;
+	constexpr B SIGN = (B)1 << (I::MANT + (sizeof(R) == 4 ? 8 : 11));
+
+	return DetRawFromBits<R>((DetBits(x) & ~SIGN) | (DetBits(y) & SIGN));
+}
+
+// trunc: clear the fraction bits
+template <typename R>
+constexpr R DetTruncExact(R x)
+{
+	typedef detRawInfo<R> I;
+	typedef typename I::bits_type B;
+	B b = DetBits(x);
+	int e = (int)((b >> I::MANT) & (B)I::EXP_MAX) - I::BIAS;
+
+	if (e >= I::MANT)
+		return x;			// integral already (or inf, NaN)
+	if (e < 0)
+		return DetCopySign((R)0, x);
+	return DetRawFromBits<R>(b & ~((((B)1) << (I::MANT - e)) - 1));
+}
+
+template <typename R>
+constexpr R DetFloorExact(R x)
+{
+	R t = DetTruncExact(x);
+
+	return t > x ? t - (R)1 : t;
+}
+
+template <typename R>
+constexpr R DetCeilExact(R x)
+{
+	R t = DetTruncExact(x);
+
+	return t < x ? t + (R)1 : t;
+}
+
+// round: half away from zero (C round()); x - t is exact
+template <typename R>
+constexpr R DetRoundExact(R x)
+{
+	DET_MATH_STRICT
+	R t = DetTruncExact(x);
+
+	return DetAbs(x - t) >= (R)0.5 ? t + DetCopySign((R)1, x) : t;
+}
+
+// |x| = m 2^e, m an integer (finite x != 0)
+template <typename R>
+constexpr void DetDecompose(R x, uint64_t* m, int* e)
+{
+	typedef detRawInfo<R> I;
+	uint64_t b = (uint64_t)DetBits(DetAbs(x));
+	int ex = (int)(b >> I::MANT);
+
+	*m = b & ((1ull << I::MANT) - 1);
+	if (ex == 0)
+		*e = 1 - I::BIAS - I::MANT;
+	else
+	{
+		*m |= 1ull << I::MANT;
+		*e = ex - I::BIAS - I::MANT;
+	}
+}
+
+// m 2^e (exact: m < 2^(MANT + 1), the value representable), sign of s
+template <typename R>
+constexpr R DetCompose(uint64_t m, int e, R s)
+{
+	typedef detRawInfo<R> I;
+	typedef typename I::bits_type B;
+	constexpr int E_MIN = 1 - I::BIAS - I::MANT;
+
+	if (m == 0)
+		return DetCopySign((R)0, s);
+	while (m < (1ull << I::MANT) && e > E_MIN)
+	{
+		m <<= 1;
+		e--;
+	}
+	if (m < (1ull << I::MANT))
+		return DetCopySign(DetRawFromBits<R>((B)m), s);		// subnormal
+	return DetCopySign(DetRawFromBits<R>((B)(((uint64_t)(e + I::BIAS + I::MANT) << I::MANT) | (m & ((1ull << I::MANT) - 1)))), s);
+}
+
+// fmod: x - n y, n = trunc(x / y), exact (long division on the significands)
+template <typename R>
+constexpr R DetFmodExact(R x, R y)
+{
+	uint64_t mx, my, r;
+	int ex, ey;
+
+	if (DetIsNan(x) || DetIsNan(y) || DetIsInf(x) || y == (R)0)
+		return std::numeric_limits<R>::quiet_NaN();
+	if (DetIsInf(y) || DetAbs(x) < DetAbs(y))
+		return x;
+	DetDecompose(x, &mx, &ex);
+	DetDecompose(y, &my, &ey);
+	r = mx % my;
+	for (int i = ex; i > ey; i--)
+		r = (r << 1) % my;
+
+	return DetCompose(r, ey, x);
+}
+
+// sqrt, correctly rounded (float: through double, which rounds correctly as 53 >= 2 * 24 + 2)
+template <typename R>
+constexpr R DetSqrtExactR(R x)
+{
+	if (DetIsNan(x) || x < (R)0)
+		return std::numeric_limits<R>::quiet_NaN();
+	if (DetIsInf(x) || x == (R)0)
+		return x;
+	return (R)DetSqrtExact((double)x);
+}
+
+// -- Maths functions -----------------------------------------------------------------------------------------------------
+// Written once for every deterministic number type (DetNumber): the function of its raw type. Found by argument-
+// dependent lookup, so unqualified calls (in templates too) resolve here; the C library's overloads do not take a
+// d-type (no implicit conversion out), and std::cos(x) on a d-type does not compile.
+
+// DetPair<A, B>: a two-argument function's arguments - two d-types, or a d-type and a built-in number
+template <typename A, typename B>
+concept DetPair = requires { typename DetCommon<A, B>; };
+
+// Ours (det_math.hpp): the same bits everywhere, < 1 ulp
+template <DetNumber T>
+constexpr T sin(T x) { return DetFromRaw<T>(DetSin(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T cos(T x) { return DetFromRaw<T>(DetCos(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T tan(T x) { return DetFromRaw<T>(DetTan(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T asin(T x) { return DetFromRaw<T>(DetAsin(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T acos(T x) { return DetFromRaw<T>(DetAcos(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T atan(T x) { return DetFromRaw<T>(DetAtan(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T exp(T x) { return DetFromRaw<T>(DetExp(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T log(T x) { return DetFromRaw<T>(DetLog(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T cbrt(T x) { return DetFromRaw<T>(DetCbrt(DetRawValue(x))); }
+
+// sincos: sin and cos in one call (DetSinCos: one argument reduction)
+template <DetNumber T>
+constexpr void sincos(T x, T* s, T* c)
+{
+	DetRaw<T> rs, rc;
+
+	DetSinCos(DetRawValue(x), &rs, &rc);
+	*s = DetFromRaw<T>(rs);
+	*c = DetFromRaw<T>(rc);
+}
+
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> atan2(A y, B x)
+{
+	typedef DetCommon<A, B> T;
+	return DetFromRaw<T>(DetAtan2(DetRawValue(T(y)), DetRawValue(T(x))));
+}
+
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> pow(A x, B y)
+{
+	typedef DetCommon<A, B> T;
+	return DetFromRaw<T>(DetPow(DetRawValue(T(x)), DetRawValue(T(y))));
+}
+
+// Exact (IEEE 754 / C: one correct result for every input) - the C library's at run time, the same result from the
+// functions above in a constant expression
+template <DetNumber T>
+constexpr T sqrt(T x)
+{
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetSqrtExactR(DetRawValue(x)));
+	return DetFromRaw<T>(std::sqrt(DetRawValue(x)));
+}
+template <DetNumber T>
+constexpr T floor(T x)
+{
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetFloorExact(DetRawValue(x)));
+	return DetFromRaw<T>(std::floor(DetRawValue(x)));
+}
+template <DetNumber T>
+constexpr T ceil(T x)
+{
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetCeilExact(DetRawValue(x)));
+	return DetFromRaw<T>(std::ceil(DetRawValue(x)));
+}
+template <DetNumber T>
+constexpr T trunc(T x)
+{
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetTruncExact(DetRawValue(x)));
+	return DetFromRaw<T>(std::trunc(DetRawValue(x)));
+}
+template <DetNumber T>
+constexpr T round(T x)
+{
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetRoundExact(DetRawValue(x)));
+	return DetFromRaw<T>(std::round(DetRawValue(x)));
+}
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> fmod(A x, B y)
+{
+	typedef DetCommon<A, B> T;
+	if (std::is_constant_evaluated())
+		return DetFromRaw<T>(DetFmodExact(DetRawValue(T(x)), DetRawValue(T(y))));
+	return DetFromRaw<T>(std::fmod(DetRawValue(T(x)), DetRawValue(T(y))));
+}
+// Sign and classification (bit operations: exact by construction)
+template <DetNumber T>
+constexpr T fabs(T x) { return DetFromRaw<T>(DetAbs(DetRawValue(x))); }
+template <DetNumber T>
+constexpr T abs(T x) { return DetFromRaw<T>(DetAbs(DetRawValue(x))); }
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> copysign(A x, B y)
+{
+	typedef DetCommon<A, B> T;
+	return DetFromRaw<T>(DetCopySign(DetRawValue(T(x)), DetRawValue(T(y))));
+}
+template <DetNumber T>
+constexpr bool isnan(T x) { return DetIsNan(DetRawValue(x)); }
+template <DetNumber T>
+constexpr bool isinf(T x) { return DetIsInf(DetRawValue(x)); }
+template <DetNumber T>
+constexpr bool isfinite(T x) { return !DetIsNanOrInf(DetRawValue(x)); }
+template <DetNumber T>
+constexpr bool signbit(T x) { return DetSignBit(DetRawValue(x)); }
+// Run time only (exact: a power-of-two scaling, rounded once if the result is subnormal; the exponent split)
+template <DetNumber T>
+inline T ldexp(T x, int e) { return DetFromRaw<T>(std::ldexp(DetRawValue(x), e)); }
+template <DetNumber T>
+inline T frexp(T x, int* e) { return DetFromRaw<T>(std::frexp(DetRawValue(x), e)); }
+
+// fmin / fmax, defined here (C leaves the sign of a zero result open): a NaN argument gives the other argument (both
+// NaN: NaN), and -0 < +0
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> fmin(A a, B b)
+{
+	typedef DetCommon<A, B> T;
+	T x = a, y = b;
+
+	if (isnan(x))
+		return y;
+	if (isnan(y))
+		return x;
+	if (x == y)
+		return signbit(x) ? x : y;
+	return x < y ? x : y;
+}
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> fmax(A a, B b)
+{
+	typedef DetCommon<A, B> T;
+	T x = a, y = b;
+
+	if (isnan(x))
+		return y;
+	if (isnan(y))
+		return x;
+	if (x == y)
+		return signbit(x) ? y : x;
+	return x > y ? x : y;
+}
+
+// hypot, defined here: NOT correctly rounded (the C library's hypot is not exactly specified - it differs between
+// libraries), but the same everywhere. dfloat: sqrt(x^2 + y^2) in double (the squares exact, one rounding in the sum,
+// one in sqrt, one to float). ddouble: the same in double, scaled by a power of two when large or small (no overflow).
+// hypot(+-inf, anything) = +inf, else a NaN argument gives NaN.
+template <typename A, typename B>
+	requires DetPair<A, B>
+constexpr DetCommon<A, B> hypot(A a, B b)
+{
+	DET_MATH_STRICT
+	typedef DetCommon<A, B> T;
+	typedef DetRaw<T> R;
+	R x = DetAbs(DetRawValue(T(a))), y = DetAbs(DetRawValue(T(b)));
+	double m, s = 1.0, dx, dy;
+
+	if (DetIsInf(x) || DetIsInf(y))
+		return std::numeric_limits<T>::infinity();
+	if (DetIsNan(x) || DetIsNan(y))
+		return std::numeric_limits<T>::quiet_NaN();
+	dx = (double)x;
+	dy = (double)y;
+	if constexpr (sizeof(R) < sizeof(double))
+		return DetFromRaw<T>((R)DetSqrt(DET_TYPES_PRODUCT(dx * dx) + DET_TYPES_PRODUCT(dy * dy)));
+	m = dx > dy ? dx : dy;
+	if (m > 0x1p500)
+	{
+		s = 0x1p600;
+		dx *= 0x1p-600;
+		dy *= 0x1p-600;
+	}
+	else if (m < 0x1p-500)
+	{
+		s = 0x1p-600;
+		dx *= 0x1p600;
+		dy *= 0x1p600;
+	}
+
+	return DetFromRaw<T>((R)(DetSqrt(DET_TYPES_PRODUCT(dx * dx) + DET_TYPES_PRODUCT(dy * dy)) * s));
+}
+
 // -- Self-test -----------------------------------------------------------------------------------------------------------
-// Known inputs -> exact bits for the operators, in the patterns a compiler would fuse into a multiply-add (one
+// Known inputs -> exact bits for the operators and the maths functions; the operators in the patterns a compiler would fuse into a multiply-add (one
 // expression, across statements, a cross product, a dot product, +=). The inputs make a fused result differ: with
 // a = 1 + 2^-23, b = 1 - 2^-23 (float), a * b rounds to 1 and a * b - 1 is 0; fused it is -2^-46.
 // DetTypesSelfTest() runs them through volatile inputs, compiled with the including file's options (it is outside any
 // pragma of this header): a FAIL means d-type arithmetic in that build is not deterministic.
 
-// The cases (index i), inputs a, b, c, d; no contraction gives: 0 for 0 .. 4
+// The cases (index i), inputs a, b, c, d; no contraction gives: 0 for 0 .. 4; 7 .. 9 every maths function
 template <typename T>
 constexpr T DetTypesCase(int i, T a, T b, T c, T d)
 {
@@ -291,6 +640,9 @@ constexpr T DetTypesCase(int i, T a, T b, T c, T d)
 	case 4: return a * b + (-c) * d;
 	case 5: return (a + c) / (b - d * 3) * 7 + a;
 	case 6: return T(0.1) * a + T(1) / T(3);
+	case 7: return sqrt(a) * b + floor(c) - fmod(d, 0.75) + round(-b) * ceil(c) + trunc(-d) * fabs(c);
+	case 8: sincos(c, &t, &d); return sin(a) * cos(b) + atan2(c, d) - pow(a, 2.5) + t * d;
+	case 9: return exp(b) * log(a) + cbrt(d) - asin(b) * acos(-b) + tan(c) + atan(d) + hypot(a, b);
 	}
 	return a;
 }
@@ -311,7 +663,10 @@ inline constexpr detTypesCheck<float> DET_TYPES_CHECKS_F[] =
 	{ 3, 0x1.000002p0f, 0x1.fffffcp-1f, 1.0f, 1.0f, 0x00000000u },
 	{ 4, 0x1.000002p0f, 0x1.fffffcp-1f, 1.0f, 1.0f, 0x00000000u },
 	{ 5, 1.25f, -3.5f, 0.375f, 2.0f, 0x3D579440u },
-	{ 6, 3.7f, 0.0f, 0.0f, 0.0f, 0x3F340DA8u }
+	{ 6, 3.7f, 0.0f, 0.0f, 0.0f, 0x3F340DA8u },
+	{ 7, 2.0f, 0.7f, -1.3f, 5.1f, 0xC0E38588u },
+	{ 8, 2.0f, 0.7f, -1.3f, 5.1f, 0xC0D2C8ACu },
+	{ 9, 2.0f, 0.7f, -1.3f, 5.1f, 0x3F989126u }
 };
 inline constexpr detTypesCheck<double> DET_TYPES_CHECKS_D[] =
 {
@@ -321,7 +676,10 @@ inline constexpr detTypesCheck<double> DET_TYPES_CHECKS_D[] =
 	{ 3, 0x1.0000000000001p0, 0x1.fffffffffffffp-1, 1.0, 1.0, 0x0000000000000000ull },
 	{ 4, 0x1.0000000000001p0, 0x1.fffffffffffffp-1, 1.0, 1.0, 0x0000000000000000ull },
 	{ 5, 1.25, -3.5, 0.375, 2.0, 0x3FAAF286BCA1AF20ull },
-	{ 6, 3.7, 0.0, 0.0, 0.0, 0x3FE681B4E81B4E82ull }
+	{ 6, 3.7, 0.0, 0.0, 0.0, 0x3FE681B4E81B4E82ull },
+	{ 7, 2.0, 0.7, -1.3, 5.1, 0xC01C70B1147688BCull },
+	{ 8, 2.0, 0.7, -1.3, 5.1, 0xC01A591595A7CCAAull },
+	{ 9, 2.0, 0.7, -1.3, 5.1, 0x3FF31223D710EC82ull }
 };
 
 // The table against a constant evaluation (the platform-independent truth: constant evaluation never contracts)

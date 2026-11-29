@@ -2,7 +2,8 @@
 // test_det_types.cpp
 // Deterministic Number Types - tests
 // Checks det_types.hpp: dfloat / ddouble operators and conversions (including, at compile time, that the forbidden
-// conversions do not compile), traits, numeric_limits, the self-test.
+// conversions do not compile), traits, numeric_limits, the maths functions (every one against the kernel or the C
+// library, bit for bit; the constant-expression versions of the exact functions at their edges), the self-test.
 //	test_det_types                       (exit code 1 on any failure)
 // Build without CMake (from the repo root):
 //	g++ -std=c++20 -O2 -ffp-contract=off -Isrc tests/test_det_types.cpp -o test_det_types
@@ -201,6 +202,149 @@ static void Operators()
 	printf("  %d checks failed\n", fails - before);
 }
 
+// -- Maths functions -----------------------------------------------------------------------------------------------------
+
+// Overload resolution: unqualified calls on a d-type find ours; mixed forms resolve to the d-type
+template <typename T>
+static T CosInTemplate(T x) { return cos(x); }
+static_assert(std::is_same_v<decltype(pow(dfloat(), 2)), dfloat> && std::is_same_v<decltype(pow(2, dfloat())), dfloat>);
+static_assert(std::is_same_v<decltype(pow(dfloat(), dfloat())), dfloat> && std::is_same_v<decltype(pow(ddouble(), 0.5f)), ddouble>);
+static_assert(std::is_same_v<decltype(atan2(dfloat(), 0)), dfloat> && std::is_same_v<decltype(atan2(dfloat(), ddouble())), ddouble>);
+static_assert(std::is_same_v<decltype(fmod(dfloat(), 1.0)), dfloat> && std::is_same_v<decltype(fmin(1, ddouble())), ddouble>);
+static_assert(std::is_same_v<decltype(sqrt(dfloat())), dfloat> && std::is_same_v<decltype(abs(ddouble())), ddouble>);
+static_assert(std::is_same_v<decltype(CosInTemplate(dfloat())), dfloat> && std::is_same_v<decltype(std::sqrt(2.0f)), float>);
+static_assert(std::is_same_v<decltype(isnan(dfloat())), bool> && std::is_same_v<decltype(hypot(dfloat(), 3)), dfloat>);
+// Constant expressions
+static_assert(DetBits(sqrt(dfloat(2))) == 0x3FB504F3u && DetBits(sqrt(ddouble(2))) == 0x3FF6A09E667F3BCDull);
+static_assert(floor(dfloat(-2.5)) == -3 && ceil(dfloat(-2.5)) == -2 && trunc(dfloat(-2.5)) == -2 && round(dfloat(-2.5)) == -3);
+static_assert(round(ddouble(0.49999999999999994)) == 0 && round(ddouble(2.5)) == 3 && signbit(ceil(dfloat(-0.5))));
+static_assert(fmod(dfloat(7.5), 2) == 1.5 && fmod(ddouble(-7.5), 2) == -1.5 && fmod(ddouble(0x1p1000), 3.0) == 1.0 && fmod(dfloat(0x1p-140), 0x1p-149 * 3) == 0x1p-148);
+static_assert(DetBits(sin(dfloat(0.5))) == DetBits(DetSin(0.5f)) && DetBits(pow(ddouble(1.7), 3.3)) == 0x40170B0A6F6ECCFAull);
+static_assert(fmin(dfloat(-0.0), 0) == 0 && signbit(fmin(dfloat(0.0), -0.0)) && !signbit(fmax(dfloat(-0.0), 0.0)));
+static_assert(fmin(std::numeric_limits<dfloat>::quiet_NaN(), 2) == 2 && fmax(1, std::numeric_limits<ddouble>::quiet_NaN()) == 1);
+static_assert(hypot(dfloat(3), 4) == 5 && hypot(ddouble(3e300), 4e300) == 5e300 && hypot(ddouble(3e-300), 4e-300) > 4.9999e-300 &&
+	hypot(ddouble(3e-300), 4e-300) < 5.0001e-300);
+static_assert(copysign(dfloat(2), -0.0) == -2 && isinf(std::numeric_limits<dfloat>::infinity()) && !isfinite(-std::numeric_limits<ddouble>::infinity()));
+
+// Every function on a d-type = the kernel / C library function on the raw value, bit for bit
+template <typename R>
+static void FunctionsT(const char* type)
+{
+	typedef detReal<R> T;
+	detRng rng{ 99 };
+	bool ok[8] = { true, true, true, true, true, true, true, true };
+	char buf[96];
+
+	for (int i = 0; i < 100000; i++)
+	{
+		R a = (R)rng.range(-50.0, 50.0), b = (R)rng.range(-3.0, 3.0), u = (R)rng.range(-1.0, 1.0);
+		R p = (R)rng.range(0.0, 20.0);
+		T x = a, y = b, w = u, q = p, s, c;
+		R rs, rc;
+
+		ok[0] = ok[0] && DetBits(sin(x)) == DetBits(DetSin(a)) && DetBits(cos(x)) == DetBits(DetCos(a)) &&
+			DetBits(tan(x)) == DetBits(DetTan(a));
+		sincos(x, &s, &c);
+		DetSinCos(a, &rs, &rc);
+		ok[0] = ok[0] && DetBits(s) == DetBits(rs) && DetBits(c) == DetBits(rc);
+		ok[1] = ok[1] && DetBits(asin(w)) == DetBits(DetAsin(u)) && DetBits(acos(w)) == DetBits(DetAcos(u)) &&
+			DetBits(atan(x)) == DetBits(DetAtan(a)) && DetBits(atan2(x, y)) == DetBits(DetAtan2(a, b));
+		ok[2] = ok[2] && DetBits(exp(y)) == DetBits(DetExp(b)) && DetBits(log(q)) == DetBits(DetLog(p)) &&
+			DetBits(pow(q, y)) == DetBits(DetPow(p, b)) && DetBits(pow(x, 3)) == DetBits(DetPow(a, (R)3)) &&
+			DetBits(cbrt(x)) == DetBits(DetCbrt(a));
+		ok[3] = ok[3] && DetBits(sqrt(q)) == DetBits(std::sqrt(p)) && DetBits(fabs(x)) == DetBits(std::fabs(a)) &&
+			DetBits(abs(y)) == DetBits(std::fabs(b)) && DetBits(copysign(x, y)) == DetBits(std::copysign(a, b));
+		ok[4] = ok[4] && DetBits(floor(x)) == DetBits(std::floor(a)) && DetBits(ceil(x)) == DetBits(std::ceil(a)) &&
+			DetBits(trunc(x)) == DetBits(std::trunc(a)) && DetBits(round(x)) == DetBits(std::round(a)) &&
+			DetBits(fmod(x, y)) == DetBits(std::fmod(a, b));
+		// the constant-expression versions at run time = the C library (all exact)
+		ok[5] = ok[5] && DetBits(DetSqrtExactR(p)) == DetBits(std::sqrt(p)) && DetBits(DetFloorExact(b)) ==
+			DetBits(std::floor(b)) && DetBits(DetCeilExact(b)) == DetBits(std::ceil(b)) && DetBits(DetTruncExact(a)) ==
+			DetBits(std::trunc(a)) && DetBits(DetRoundExact(b)) == DetBits(std::round(b)) &&
+			DetBits(DetFmodExact(a, b)) == DetBits(std::fmod(a, b)) && DetBits(DetFmodExact(b, u)) == DetBits(std::fmod(b, u));
+		int e1, e2;
+		ok[6] = ok[6] && DetBits(ldexp(x, i % 40 - 20)) == DetBits(std::ldexp(a, i % 40 - 20)) &&
+			DetBits(frexp(x, &e1)) == DetBits(std::frexp(a, &e2)) && e1 == e2;
+		ok[7] = ok[7] && isnan(x) == std::isnan(a) && signbit(y) == std::signbit(b) && isfinite(x) && !isinf(x);
+	}
+	const char* names[8] = { "sin cos tan sincos", "asin acos atan atan2", "exp log pow cbrt", "sqrt fabs abs copysign",
+		"floor ceil trunc round fmod", "constexpr versions = C library", "ldexp frexp", "isnan signbit isfinite isinf" };
+	for (int i = 0; i < 8; i++)
+	{
+		snprintf(buf, sizeof(buf), "%s %s = raw", type, names[i]);
+		Check(ok[i], buf);
+	}
+}
+
+// Exact functions at their edges: constant-expression version = C library, bit for bit
+template <typename R>
+static void ExactEdgesT(const char* type)
+{
+	typedef detRawInfo<R> I;
+	const R inf = std::numeric_limits<R>::infinity(), nan = std::numeric_limits<R>::quiet_NaN();
+	const R mn = std::numeric_limits<R>::min(), dm = std::numeric_limits<R>::denorm_min();
+	const R mx = std::numeric_limits<R>::max();
+	const R v[] = { 0, -(R)0, (R)0.5, -(R)0.5, (R)1.5, -(R)2.5, (R)0.49999997, (R)1 - std::numeric_limits<R>::epsilon() / 2,
+		(R)((uint64_t)1 << I::MANT), -(R)((uint64_t)1 << I::MANT) - (R)1, (R)((uint64_t)1 << I::MANT) / 2 + (R)0.5, mn, -mn,
+		dm, -dm * 3, mx, -mx, inf, -inf, (R)3, (R)7, (R)1e-30, (R)1e30, (R)0.1 };
+	bool ok = true, ok_nan = true;
+	char buf[96];
+
+	for (R a : v)
+	{
+		ok = ok && DetBits(DetFloorExact(a)) == DetBits(std::floor(a)) && DetBits(DetCeilExact(a)) == DetBits(std::ceil(a)) &&
+			DetBits(DetTruncExact(a)) == DetBits(std::trunc(a)) && DetBits(DetRoundExact(a)) == DetBits(std::round(a));
+		if (a >= 0)
+			ok = ok && DetBits(DetSqrtExactR(a)) == DetBits(std::sqrt(a));
+		for (R b : v)
+		{
+			R f1 = DetFmodExact(a, b), f2 = std::fmod(a, b);
+
+			if (std::isnan(f2))
+				ok_nan = ok_nan && std::isnan(f1);
+			else
+				ok = ok && DetBits(f1) == DetBits(f2);
+			ok = ok && DetBits(fmin(detReal<R>(a), b)) == DetBits(std::fmin(a, b) == 0 && a == b ?
+				(std::signbit(a) ? a : b) : std::fmin(a, b));
+			ok = ok && DetBits(fmax(detReal<R>(a), b)) == DetBits(std::fmax(a, b) == 0 && a == b ?
+				(std::signbit(a) ? b : a) : std::fmax(a, b));
+		}
+		ok_nan = ok_nan && std::isnan(DetFmodExact(nan, a)) && std::isnan(DetFmodExact(a, nan)) && isnan(sqrt(detReal<R>(-1)));
+	}
+	snprintf(buf, sizeof(buf), "%s floor ceil trunc round sqrt fmod fmin fmax edges = C library", type);
+	Check(ok, buf);
+	snprintf(buf, sizeof(buf), "%s NaN results", type);
+	Check(ok_nan, buf);
+	// hypot: within 1 ulp of the C library's (not exact - not expected to be the same bits)
+	detRng rng{ 5 };
+	bool ok_h = true;
+	for (int i = 0; i < 100000; i++)
+	{
+		R a = (R)rng.range(-1e3, 1e3), b = (R)rng.range(-1e3, 1e3);
+		R h = hypot(detReal<R>(a), b).raw(), r = std::hypot(a, b);
+
+		ok_h = ok_h && std::fabs(h - r) <= std::nextafter(r, inf) - r;
+	}
+	snprintf(buf, sizeof(buf), "%s hypot within 1 ulp of the C library", type);
+	Check(ok_h, buf);
+	Check(hypot(detReal<R>(inf), nan) == inf && isnan(hypot(detReal<R>(1), nan)), "hypot specials");
+}
+
+static void Functions()
+{
+	printf("Maths functions\n");
+	int before = fails;
+
+	FunctionsT<float>("dfloat");
+	FunctionsT<double>("ddouble");
+	ExactEdgesT<float>("float");
+	ExactEdgesT<double>("double");
+	Check(DetBits(CosInTemplate(0.5f)) == DetBits(std::cos(0.5f)) && DetBits(CosInTemplate(0.5)) == DetBits(std::cos(0.5)),
+		"unqualified cos(float / double) in a template: the C library's");
+	Check(DetBits(CosInTemplate(dfloat(0.5))) == DetBits(DetCos(0.5f)), "unqualified cos(dfloat) in a template: ours");
+	printf("  %d checks failed\n", fails - before);
+}
+
 int main()
 {
 	printf("det_types tests\n");
@@ -208,6 +352,7 @@ int main()
 	Check(DetTypesSelfTest(), "DetTypesSelfTest()");
 	Check(DetMathSelfTest(), "DetMathSelfTest()");
 	Operators();
+	Functions();
 	printf("%s: %d failures (%d checks)\n", fails ? "FAILED" : "PASSED", fails, checks);
 
 	return fails ? 1 : 0;
