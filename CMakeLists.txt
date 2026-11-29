@@ -27,6 +27,7 @@ if (NOT TARGET libraries)
 		src/math_misc.hpp
 		src/file_help.hpp
 		src/det_math.hpp
+		src/det_types.hpp
 	 )
 
 	target_include_directories(libraries INTERFACE src)
@@ -40,11 +41,15 @@ if (LIBRARIES_TOP_LEVEL AND NOT ANDROID)
 	target_compile_features(test_det_math PRIVATE cxx_std_20)
 	find_package(Threads REQUIRED)
 	target_link_libraries(test_det_math PRIVATE Threads::Threads)
+	add_executable(test_det_types tests/test_det_types.cpp)
+	target_link_libraries(test_det_types PRIVATE libraries)
+	target_compile_features(test_det_types PRIVATE cxx_std_20)
 	add_executable(bench_det_math tests/bench_det_math.cpp)
 	target_link_libraries(bench_det_math PRIVATE libraries)
 	target_compile_features(bench_det_math PRIVATE cxx_std_20)
 	if (NOT MSVC)
 		target_compile_options(test_det_math PRIVATE -ffp-contract=off)
+		target_compile_options(test_det_types PRIVATE -ffp-contract=off)
 		target_compile_options(bench_det_math PRIVATE -ffp-contract=off)
 	endif()
 	# GCC on Linux: the accuracy reference (__float128, libquadmath; the header is not needed)

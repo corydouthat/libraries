@@ -1,0 +1,9 @@
+det_types - results (running record; each section is the latest state)
+====================================================================================================================
+Files: src/det_types.hpp (dfloat, ddouble, traits, maths overloads, self-test), tests/test_det_types.cpp.
+Kernels and their own results: src/det_math.hpp, docs/det_math_results.txt.
+
+STATUS
+  DONE:      1) types, operators, conversions, traits, numeric_limits, operator self-test, tests
+  NOT DONE:  2) maths overloads; 3) Vec / Mat / Quat with d-types; 4) cross-compiler fingerprints and contraction
+             findings; 5) benchmark; 6) full docs, Windows notes; phone
