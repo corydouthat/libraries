@@ -343,11 +343,12 @@ Quat<T> Quat<T>::rotate(const Quat<T>& q2)const
 	return Quat<T>(*this * q2 * this->inv());
 }
 
-// Check if Quats are similar
+// Check if Quats are similar (each component within margin)
+// Note: compares components, not rotations - q and -q (the same rotation) are not similar
 template <typename T>
 bool Quat<T>::similar(const Quat<T>& b, T margin)const
 {
-	return ((a - b.a <= margin) && (b - b.b <= margin) && (c - b.c <= margin) && (d - b.d <= margin));
+	return ((fabs(a - b.a) <= margin) && (fabs(this->b - b.b) <= margin) && (fabs(c - b.c) <= margin) && (fabs(d - b.d) <= margin));
 }
 
 // Slerp (interpolation) between two Quats
@@ -486,23 +487,14 @@ Quat<T> Quat<T>::fromMat3(const Mat3<T>& m)
 template <typename T>
 Mat3<T> Quat<T>::rotMat3()const
 {
-	return Mat3<T>(
-		a * a + b * b - c * c - d * d, 2 * b * c - 2 * a * d, 2 * b * d + 2 * a * c,
-		2 * b * c + 2 * a * d, a * a - b * b + c * c - d * d, 2 * c * d - 2 * a * b,
-		2 * b * d - 2 * a * c, 2 * c * d + 2 * a * b, a * a - b * b - c * c + d * d
-	);
+	return Mat3<T>::rot(*this);
 }
 
 // Extract rotation matrix (Mat4)
 template <typename T>
 Mat4<T> Quat<T>::rotMat4()const
 {
-	return Mat4<T>(
-		a * a + b * b - c * c - d * d, 2 * b * c - 2 * a * d, 2 * b * d + 2 * a * c, 0,
-		2 * b * c + 2 * a * d, a * a - b * b + c * c - d * d, 2 * c * d - 2 * a * b, 0,
-		2 * b * d - 2 * a * c, 2 * c * d + 2 * a * b, a * a - b * b - c * c + d * d, 0,
-		0, 0, 0, 1
-	);
+	return Mat4<T>(Mat3<T>::rot(*this));
 }
 //#endif
 

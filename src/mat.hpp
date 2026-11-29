@@ -1182,7 +1182,7 @@ void Mat3<T>::decomposeRotScale(Mat3<T>* rot, Mat3<T>* scale)const
 {
 	Vec3<T> scale_v;
 
-	decomposeTransfScale(rot, &scale_v);
+	decomposeRotScale(rot, &scale_v);
 
 	*scale = Mat3<T>::scale(scale_v);
 }

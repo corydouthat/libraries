@@ -11,6 +11,8 @@ STATUS
              4) compiler matrix (fingerprints) and contraction findings, with assembly
              5) benchmark (tests/bench_det_types.cpp)
              6) docs: rules as built, function list, header changes, built-in-type assumptions, Windows notes
+             7) Vec2 / Vec3 / Vec4 non-template element constructors (mixed argument types); four old bugs fixed
+                (Mat3::decomposeRotScale into matrices, Quat::similar, Quat::rotMat3 / rotMat4, static Vec3::cross)
   NOT DONE:  phone (no adb device listed on 2026-11-29 - nothing ran on arm64: neither the kernels nor the types;
              the arm64 builds come from the matrix, tools/run_on_phone.sh SERIAL OUT runs them); MSVC (not here)
 
@@ -28,6 +30,10 @@ CONVERSIONS (as built; compile-time checks in tests/test_det_types.cpp)
   dfloat <-> ddouble: widening implicit (exact), narrowing explicit (rounds): dfloat + ddouble -> ddouble;
     dfloat f = d does not compile, dfloat(d) does. No ambiguity: dfloat's operators are hidden friends taking
     (dfloat, dfloat) - a ddouble argument cannot reach them (explicit), so only ddouble's apply.
+  Element constructors: Vec2<dfloat>(0.0f, y), Vec2f(1, 2.5) - mixed argument types convert to T by the usual
+    implicit rules (non-template Vec2(T, T), Vec3(T, T, T), Vec4(T, T, T, T) beside the template (sT, sT ...), which
+    still takes same-type arguments as before). Out of a d-type: Vec2f(x, 1.0f) with x a dfloat does not compile;
+    Vec2f(x, y) with both dfloat does (direct initialisation, explicit - as Vec2f(vd)), Vec2f v = {x, y} does not.
   Vec / Mat / Quat follow their element type: Vec2<T> from Vec2<T2> is explicit exactly when T2 -> T is (so
     Vec2f from Vec2d stays implicit, as before); assignment between instantiations only where T2 -> T is implicit.
 
@@ -68,13 +74,19 @@ CHANGES TO EXISTING HEADERS (behaviour for float / double / int unchanged; game 
             element (was *this = b); element constructors (x, y[, z, w]): explicit(!is_convertible<sT, T>);
             template operator= (conversion): requires std::is_convertible_v<T2, T>; free scalar * vector:
             requires is_convertible<sT, T> (a dfloat cannot scale a Vec2f silently).
+            Vec2 / Vec3 / Vec4: non-template element constructors (T, T[, T, T]) for mixed argument types.
+            Vec3::cross (static) returns Vec3<T> (returned T: did not compile when used).
             Vec2: constexpr on its constructors, + - * / % dot, len, lenSq (constant expressions with dfloat).
             #include <type_traits>.
   quat.hpp  toEuler(): std::atan2 / std::asin / std::atan2 -> unqualified (finds ours for d-types; for float /
             double the same <math.h> overloads as before). Converting constructor and template operator= as Vec.
+            rotMat3() / rotMat4(): Mat3<T>::rot(q) (the same formulas; they called 9- / 16-argument Mat constructors
+            that do not exist). similar(): |difference| <= margin per component (it subtracted a T from a Quat and
+            was one-sided); compares components - q and -q (the same rotation) are not similar.
   mat.hpp   Mat2 / Mat3 / Mat4: template operator= requires is_convertible<T2, T>; new explicit converting
             constructor Mat2/3/4(const MatN<T2>&) (the only way out of Mat3<dfloat> to Mat3f; explicit, so no new
-            implicit conversions for float code).
+            implicit conversions for float code). Mat3::decomposeRotScale(Mat3*, Mat3*) calls the Vec3 version (it
+            called an undeclared decomposeTransfScale).
   det_math.hpp: unchanged (fingerprints identical: test_det_math PASSED, FP ALL 899a184ab63d4cb8 / 2e7ac1240cce93fb).
   Not changed: math_misc.hpp, array_mat.hpp, array_list.hpp, linked_list.hpp, file_help.hpp (they work as they are:
   clamp / std::min / std::max / the global min / max use operator <; abs() finds ours; (T)(INFINITY * T(0.0)) is a
@@ -92,10 +104,8 @@ PLACES IN THIS REPO THAT ASSUME A BUILT-IN NUMBER TYPE
     (-0 != +0, equal NaNs equal) - unchanged semantics.
   printf of a T: none in src/. WARNING for users: printf("%f", x) with a dfloat compiles (GCC / clang only warn,
     -Wformat) and prints garbage - write printf("%f", (double)x).
-  Pre-existing errors (float too, only when the member is instantiated - left alone): Mat3::decomposeRotScale(Mat3*,
-    Mat3*) calls an undeclared decomposeTransfScale; Quat::similar subtracts a T from a Quat (parameter b hides
-    member b); Quat::rotMat3 / rotMat4 call 9- / 16-argument Mat constructors that do not exist; static Vec3::cross
-    returns T for a Vec3. clang warns (-Wnontrivial-memcall) about memcpy into Vec3 / Vec4 / Mat (user-provided
+  Pre-existing, left alone: Vec2 / Vec3 / Vec4::similar compare one-sided (x - b.x <= margin: true whenever x < b.x);
+    ArrayMat::dotProduct tests a.cols == b.cols == 1 (GCC -Wparentheses). clang warns (-Wnontrivial-memcall) about memcpy into Vec3 / Vec4 / Mat (user-provided
     copy constructors) for every T.
 
 WINDOWS / MSVC (not run here - what to run, what to expect)
@@ -103,7 +113,7 @@ WINDOWS / MSVC (not run here - what to run, what to expect)
     cl /std:c++20 /O2 /EHsc /fp:precise /I src tests\test_det_types.cpp /Fe:test_det_types.exe
     test_det_types.exe
   Expected: "Self-test: PASS (kernels PASS)", "FP templates dfloat  2ac1ac96d6892405 SAME",
-  "FP templates ddouble 17f039d102384916 SAME", "PASSED: 0 failures (67 checks)" (no "[skip]" lines: /fp:precise
+  "FP templates ddouble 17f039d102384916 SAME", "PASSED: 0 failures (87 checks)" (no "[skip]" lines: /fp:precise
   does not contract plain float either - if "[skip]" lines appear, plain float IS contracted in that build).
   Also worth running (each must give the same two FP lines and PASSED): /arch:AVX2; /arch:AVX2 /fp:contract (the d-types
   must stay SAME: det_math.hpp's #pragma fp_contract(off) is in force; the plain-float checks may then be skipped);
@@ -143,6 +153,8 @@ Vec2 / Vec3 / Vec4 / Mat2 / Mat3 / Mat4 / Quat / math_misc members on dfloat and
   clang 21, x86-64 bionic + libc++ (static)        -O0 / -O3 =off, -O3 -march=native (=off, default) SAME, PASSED
   clang 21, arm64 bionic (phone)                   -O0 / -O3 =off, -O3 default, -O3 =fast        NOT RUN (no device;
        built by the matrix, run with tools/run_on_phone.sh SERIAL OUT)
+  Re-run after step 7 (new constructors, four fixes, 20 new checks - not part of the fingerprint): every row as above;
+  test_det_math's matrix unchanged too (FP ALL float 899a184ab63d4cb8 / double 2e7ac1240cce93fb).
   (*) these builds contract plain float / double: the test detects it and skips the 6 checks that compare with plain
       float code ("[skip] ..."); the d-type fingerprints and both self-tests are unaffected.
   The float / double instantiations of the same members differ from the d-types by up to 6e-8 (clang glibc) / 9e-8

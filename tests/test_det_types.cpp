@@ -401,6 +401,24 @@ static_assert(!Multiplies<dfloat, Vec2f> && !Multiplies<Vec2f, dfloat> && !Multi
 static_assert(Multiplies<float, Vec2<dfloat>> && Multiplies<Vec3<dfloat>, double> && Multiplies<double, Vec2f>);
 static_assert(!std::is_convertible_v<Vec2<dfloat>, Vec2i> && std::is_trivially_copyable_v<Vec2<dfloat>>);
 
+// Element constructors: one type each (non-template, mixed arguments convert to T) beside the template (sT, sT ...)
+template <typename V, typename... A>
+concept Constructs = requires(A... a) { V(a...); };
+template <typename V, typename... A>
+concept ListInits = requires(A... a, void (*f)(V)) { f({ a... }); };
+static_assert(Constructs<Vec2<dfloat>, float, dfloat> && ListInits<Vec2<dfloat>, float, dfloat> && Constructs<Vec2<dfloat>, int, double>);
+static_assert(Constructs<Vec3<dfloat>, float, dfloat, int> && Constructs<Vec4<ddouble>, float, dfloat, int, double>);
+static_assert(Constructs<Vec2f, float, double> && Constructs<Vec2f, int, double> && Constructs<Vec3d, float, int, double>);
+static_assert(Constructs<Vec2<int>, float, int> && Vec2<int>(1.5f, 2).x == 1);		// (as Vec2<int>(1.5f, 2.5f) always did)
+// out of a d-type: still explicit only - mixed with a built-in not at all, both d-types by direct initialisation only
+static_assert(!Constructs<Vec2f, dfloat, float> && !Constructs<Vec2f, float, dfloat> && !Constructs<Vec3f, float, dfloat, int>);
+static_assert(!Constructs<Vec4f, dfloat, float, float, float> && !Constructs<Vec2<dfloat>, ddouble, float>);
+static_assert(Constructs<Vec2f, dfloat, dfloat> && !ListInits<Vec2f, dfloat, dfloat> && !ListInits<Vec2<dfloat>, ddouble, ddouble>);
+static_assert(Vec2f((float)dfloat(1), 2.0f).x == 1 && Vec2f((float)dfloat(1), (float)dfloat(2)).y == 2);	// (with explicit casts)
+constexpr Vec2<dfloat> MIXED_C(0.0f, dfloat(2.5));
+static_assert(MIXED_C.x == 0 && MIXED_C.y == 2.5 && Vec2<dfloat>(1, 2).y == 2 && Vec2f(1, 2.5).y == 2.5f);
+static_assert(std::is_same_v<decltype(Vec3<dfloat>::cross(Vec3<dfloat>(), Vec3<dfloat>())), Vec3<dfloat>>);
+
 // Constant expression: a Vec2<dfloat> rotated by sincos, at compile time
 constexpr Vec2<dfloat> RotateC(Vec2<dfloat> p, dfloat a)
 {
@@ -527,6 +545,60 @@ static bool ByHandSame()
 	return ok;
 }
 
+// Members that did not compile before (any T): Quat::rotMat3 / rotMat4, Quat::similar, Mat3::decomposeRotScale into
+// matrices, static Vec3::cross
+template <typename T>
+static bool Close(const Mat3<T>& m, const Mat3<T>& n, T tol)
+{
+	for (int i = 0; i < 9; i++)
+		if (!(fabs(m.getData()[i] - n.getData()[i]) <= tol))
+			return false;
+	return true;
+}
+
+template <typename T>
+static bool Close(const Vec3<T>& a, const Vec3<T>& b, T tol)
+{
+	return fabs(a.x - b.x) <= tol && fabs(a.y - b.y) <= tol && fabs(a.z - b.z) <= tol;
+}
+
+template <typename T>
+static void FixedMembersT(const char* name)
+{
+	char what[128];
+	T tol = sizeof(DetRaw<T>) == 4 ? T(1e-5) : T(1e-13);
+	Vec3<T> p(T(1.5), T(-2.25), T(0.5)), q(T(-0.5), T(1.25), T(2.0)), axis(T(0.3), T(-0.4), T(0.7));
+	Quat<T> qa(T(0.9), axis.norm()), qb(T(-2.1), q.norm());
+	Mat3<T> ra = qa.rotMat3(), rb = qb.rotMat();
+	Mat4<T> ra4 = qa.rotMat4();
+	bool ok = Close(ra * p, qa.rotate(p), tol) && Close(ra * q, qa.rotate(q), tol) && Close(rb * p, qb.rotate(p), tol);
+
+	snprintf(what, sizeof(what), "Quat<%s>::rotMat3() * v = rotate(v)", name);
+	Check(ok, what);
+	ok = ra4.getSub() == ra && ra4.get(3, 3) == 1;
+	for (int i = 0; i < 3; i++)
+		ok = ok && ra4.get(3, i) == 0 && ra4.get(i, 3) == 0;
+	snprintf(what, sizeof(what), "Quat<%s>::rotMat4() = rotMat3() in a 4x4", name);
+	Check(ok, what);
+
+	Mat3<T> rot, scale, m = Mat3<T>::rot(axis) * Mat3<T>::scale(Vec3<T>(T(2), T(3), T(0.5)));
+	m.decomposeRotScale(&rot, &scale);
+	ok = Close(rot, Mat3<T>::rot(axis), tol) && Close(scale, Mat3<T>::scale(Vec3<T>(T(2), T(3), T(0.5))), tol) &&
+		Close(rot * scale, m, tol * 4);
+	snprintf(what, sizeof(what), "Mat3<%s>::decomposeRotScale(rot, scale matrix): rot * scale recomposes", name);
+	Check(ok, what);
+
+	snprintf(what, sizeof(what), "Vec3<%s>::cross(a, b) = a %% b", name);
+	Check(Vec3<T>::cross(p, q) == p % q && Vec3<T>::cross(q, p) == q % p, what);
+
+	Quat<T> near_up(qa.a, qa.b + T(0.005), qa.c, qa.d), near_down(qa.a, qa.b, qa.c - T(0.005), qa.d);
+	Quat<T> far_up(qa.a + T(0.1), qa.b, qa.c, qa.d), far_down(qa.a, qa.b, qa.c, qa.d - T(0.1));
+	ok = qa.similar(qa) && qa.similar(near_up) && qa.similar(near_down) && !qa.similar(far_up) && !qa.similar(far_down) &&
+		!qa.similar(qa * T(-1)) && qa.similar(far_up, T(0.2)) && !qa.similar(qb);
+	snprintf(what, sizeof(what), "Quat<%s>::similar: equal, nearly equal (either side), different, -q (not similar)", name);
+	Check(ok, what);
+}
+
 // Expected fingerprints of TemplateResults (GCC -O2 x86-64; every platform must give these)
 static const uint64_t EXPECTED_TEMPLATES_F = 0x2ac1ac96d6892405ull;
 static const uint64_t EXPECTED_TEMPLATES_D = 0x17f039d102384916ull;
@@ -583,6 +655,10 @@ static void Templates()
 	Mat3f mf(Mat3<dfloat>::rot(Vec3<dfloat>(0.1, 0.2, 0.3)));
 	Check(vf.x == 0.1f && vf.y == 2 && mf.get(2, 2) == Mat3<dfloat>::rot(Vec3<dfloat>(0.1, 0.2, 0.3)).get(2, 2).raw(),
 		"explicit conversion Vec2<dfloat> -> Vec2f, Mat3<dfloat> -> Mat3f");
+	FixedMembersT<float>("float");
+	FixedMembersT<double>("double");
+	FixedMembersT<dfloat>("dfloat");
+	FixedMembersT<ddouble>("ddouble");
 	templates_hash_f = rdf.hash.h;
 	templates_hash_d = rdd.hash.h;
 	printf("  FP templates dfloat  %016llx %s\n", (unsigned long long)templates_hash_f, EXPECTED_TEMPLATES_F == 0 ?

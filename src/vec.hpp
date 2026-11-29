@@ -40,6 +40,7 @@ public:
 	constexpr Vec2() : x(0), y(0) {}										// Constructor: initialize all to zeros
 	template <typename sT>
 	constexpr explicit(!std::is_convertible_v<sT, T>) Vec2(const sT& bx, const sT& by) : x((T)bx), y((T)by) {}	// Constructor: x, y
+	constexpr Vec2(const T& bx, const T& by) : x(bx), y(by) {}				// Constructor: x, y (mixed argument types: each converts to T)
 	constexpr Vec2(const Vec2<T>& b) = default;								// Constructor: copy (default, keeps Vec2 trivially copyable)
 	Vec2(const Vec3<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy (downsize)
 	template <typename T2>
@@ -96,6 +97,7 @@ public:
 	Vec3() : x(0), y(0), z(0) {}											// Constructor: initialize all to zeros
 	template <typename sT>
 	explicit(!std::is_convertible_v<sT, T>) Vec3(const sT& bx, const sT& by, const sT& bz) : x((T)bx), y((T)by), z((T)bz) {}	// Constructor: x, y, z
+	Vec3(const T& bx, const T& by, const T& bz) : x(bx), y(by), z(bz) {}		// Constructor: x, y, z (mixed argument types: each converts to T)
 	Vec3(const Vec3<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy
 	template <typename T2>
 	explicit(!std::is_convertible_v<T2, T>) Vec3(const Vec3<T2>& b) : x(T(b.x)), y(T(b.y)), z(T(b.z)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
@@ -134,7 +136,7 @@ public:
 	const T* getData()const { return (const T*)(&v); }						// Get pointer to raw data
 	// Static Member Functions
 	static T angle(const Vec3<T>& a, const Vec3<T>& b) { return a.angle(b); }	// Angle between vectors (static)
-	static T cross(const Vec3<T>& a, const Vec3<T>& b) { return a % b; }		// Cross Product (static)
+	static Vec3<T> cross(const Vec3<T>& a, const Vec3<T>& b) { return a % b; }	// Cross Product (static)
 	static T dot(const Vec3<T>& a, const Vec3<T>& b) { return a * b; }			// Dot Product (static)
 	static Vec3<T> perpendicular(const Vec3<T>& a, const Vec3<T>& b);			// Find perpendicular unit vector
 };
@@ -155,6 +157,7 @@ public:
 	Vec4() : x(0), y(0), z(0), w(0) {}											// Constructor: initialize all to zeros
 	template <typename sT>
 	explicit(!std::is_convertible_v<sT, T>) Vec4(const sT& bx, const sT& by, const sT& bz, const sT& bw) : x((T)bx), y((T)by), z((T)bz), w((T)bw) {}	    // Constructor: x, y, z, w
+	Vec4(const T& bx, const T& by, const T& bz, const T& bw) : x(bx), y(by), z(bz), w(bw) {}	// Constructor: x, y, z, w (mixed argument types: each converts to T)
 	Vec4(const Vec4<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy
 	template <typename T2>
 	explicit(!std::is_convertible_v<T2, T>) Vec4(const Vec4<T2>& b) : x(T(b.x)), y(T(b.y)), z(T(b.z)), w(T(b.w)) {}	// Constructor: copy (conversion; explicit if T2 -> T is)
