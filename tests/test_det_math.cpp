@@ -439,7 +439,7 @@ static bool SameF(float a, float b)
 	return (std::isnan(a) && std::isnan(b)) || DetBits(a) == DetBits(b);
 }
 
-static bool SameD(double a, double b)
+[[maybe_unused]] static bool SameD(double a, double b)
 {
 	return (std::isnan(a) && std::isnan(b)) || DetBits(a) == DetBits(b);
 }
@@ -489,7 +489,7 @@ struct detAcc
 
 // Float result r for input x: error against the correctly rounded float of the exact value (ref: the C library's
 // double function; near a float rounding boundary the quad reference decides)
-static void AccF1(const detFunc1& fn, float x, float r, detAcc& acc)
+[[maybe_unused]] static void AccF1(const detFunc1& fn, float x, float r, detAcc& acc)
 {
 	double ref = fn.ref((double)x);
 	float cr = (float)ref;
@@ -527,7 +527,7 @@ static void AccF1(const detFunc1& fn, float x, float r, detAcc& acc)
 }
 
 // Two-argument float (as AccF1)
-static void AccF2(const detFunc2& fn, float a, float b, float r, detAcc& acc)
+[[maybe_unused]] static void AccF2(const detFunc2& fn, float a, float b, float r, detAcc& acc)
 {
 	double ref = fn.ref((double)a, (double)b);
 	float cr = (float)ref;
@@ -828,6 +828,20 @@ static void Identities()
 		Check(we <= 0x1p-52 * 1500.0, "double exp(log x) = x within 2^-52 |log x|");
 		Check(wfe <= 0x1p-23 * 100.0, "float exp(log x) = x within 2^-23 |log x|");
 	}
+	// The compile-time square root (digit by digit) = the run-time one (IEEE, correctly rounded)
+	{
+		bool ok = true;
+
+		for (int i = 0; i < 1000000 && ok; i++)
+		{
+			double x = i & 1 ? SweepValue(SW_POS, rng, -1074, 1024) : DetAbs(SweepValue(SW_SMALL, rng, 0, 0));
+
+			ok = DetBits(DetSqrtExact(x)) == DetBits(std::sqrt(x));
+			if (!ok)
+				printf("  sqrt(%a): constexpr %a, run time %a\n", x, DetSqrtExact(x), std::sqrt(x));
+		}
+		Check(ok, "DetSqrtExact = std::sqrt (1 M inputs, normal and subnormal)");
+	}
 	// Monotonic samples (each value and the next float up): atan, exp, log, cbrt, asin increasing; acos decreasing
 	{
 		bool ok[6] = { true, true, true, true, true, true };
@@ -979,7 +993,7 @@ static void Fingerprints()
 		for (int s = 0; s < 6 && fn.sweeps[s].count; s++)
 			for (int j = 0; j < fn.sweeps[s].count; j++)
 			{
-				double a, b;
+				double a = 0.0, b = 0.0;
 
 				SweepValue2(fn.sweeps[s].kind, rng, fn.sweeps[s].lo, fn.sweeps[s].hi, fn.f != nullptr, &a, &b);
 				if (fn.f)
@@ -1005,6 +1019,7 @@ static void Fingerprints()
 }
 
 // -- Accuracy ------------------------------------------------------------------------------------------------------------
+#if defined(DET_TEST_QUAD)
 
 static void Accuracy(int scale)
 {
@@ -1091,6 +1106,8 @@ static void Exhaustive()
 	}
 }
 
+#endif
+
 int main(int argc, char** argv)
 {
 	bool accuracy = false, exhaustive = false;
@@ -1121,6 +1138,7 @@ int main(int argc, char** argv)
 #else
 	if (accuracy || exhaustive)
 		printf("--accuracy / --exhaustive need a DET_TEST_QUAD build (GCC, libquadmath)\n");
+	(void)scale;
 #endif
 	printf("%s: %d failures\n", fails ? "FAILED" : "PASSED", fails);
 

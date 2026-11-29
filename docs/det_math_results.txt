@@ -58,3 +58,35 @@ FINGERPRINTS (tools/det_math_xbuild.sh: test_det_math's hash of every function's
        (all double), self-test FAIL - clang ignores the pragma under =fast; DetMathSelfTest() catches it
   clang 21, x86-64 bionic + libc++ (static)        -O0 / -O3 -ffp-contract=off, -O3 -march=native SAME
   clang 21, arm64 bionic (phone)                   -O0 / -O3 (=off, default, =fast)              NOT RUN (no device)
+
+CONSTEXPR
+  Every function is constexpr (C++20): std::bit_cast for bits, integer Payne-Hanek, and at compile time a
+  digit-by-digit correctly rounded square root (DetSqrtExact; at run time std::sqrt - both IEEE correctly rounded,
+  checked equal on 1 M inputs by the test). The header's static_assert compares 24 float + 24 double results with
+  expected bits (DET_MATH_CHECKS_F / _D) during compilation, on every compiler - compile-time evaluation never
+  contracts, so it is the platform-independent truth. DetMathSelfTest() runs the same table at run time through
+  volatile inputs. No run-time cost: constexpr only allows compile-time use.
+
+WINDOWS / MSVC (not run here - what to run, what to expect)
+  Developer Command Prompt for VS 2022 (x64), from the libraries folder:
+    cl /std:c++20 /O2 /EHsc /fp:precise /I src tests\test_det_math.cpp /Fe:test_det_math.exe
+    test_det_math.exe
+  Expected: "Self-test: PASS", every "FP ..." line SAME, "FP ALL float 899a184ab63d4cb8" and
+  "FP ALL double 2e7ac1240cce93fb", "PASSED: 0 failures". Also worth running (each must print the same):
+    cl ... /O2 /arch:AVX2          (FMA available; /fp:precise must not contract)
+    cl ... /O2 /arch:AVX2 /fp:contract   (the header's #pragma fp_contract(off) should keep it SAME)
+    cl ... /Od                     (debug)
+    clang-cl ... /O2               (clang-cl takes the clang branch of the header)
+  /fp:fast must fail to compile (#error, _M_FP_FAST). Or with CMake: cmake -S . -B build && cmake --build build
+  --config Release && build\Release\test_det_math.exe (the test is only defined when libraries is the top-level
+  project). Benchmark: cl /std:c++20 /O2 /EHsc /I src tests\bench_det_math.cpp (no sincos row: MSVC has none).
+  What could differ under MSVC, and what the header does about it:
+    - contraction: VS 2022's /fp:precise does not contract (VS 2019 and /fp:contract could); the header sets
+      #pragma fp_contract(off) at file scope - it stays off for the rest of that translation unit (MSVC cannot
+      push / pop it) - and float_control(precise, on, push) / pop around the functions.
+    - /fp:fast: refused (#error). /fp:strict: same results (only exception semantics change).
+    - sqrt: std::sqrt -> sqrtsd (inline or the CRT's) - correctly rounded either way.
+    - x87: 32-bit builds without SSE2 are refused (#error); x64 always uses SSE2.
+    - constexpr: MSVC evaluates the static_assert table itself - a failure there would point at its constant
+      evaluator, not at run-time code.
+    - intrinsics: none used; no libm call except sqrt, so the CRT's own sin / cos / atan2 never enter.
