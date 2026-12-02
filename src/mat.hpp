@@ -15,6 +15,7 @@
 #include <cmath>
 #include <numbers>
 #include <cstring>
+#include <type_traits>
 
 #include "vec.hpp"
 #include "quat.hpp"
@@ -37,6 +38,9 @@ public:
 	// Basic Operators
 	const Mat2<T>& operator =(const Mat2<T>& b);		// Operator = (assignment)
 	template <typename T2>
+	explicit Mat2(const Mat2<T2>& b);					// Constructor: conversion (explicit)
+	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Mat2<T>& operator =(const Mat2<T2>& b);		// Operator = (assignment/conversion)
 	bool operator ==(const Mat2<T>& b)const;			// Operator ==
 	bool operator !=(const Mat2<T>& b)const;			// Operator !=
@@ -99,6 +103,9 @@ public:
 	// Basic Operators
 	const Mat3<T>& operator =(const Mat3<T>& b);		// Operator = (assignment)
 	template <typename T2>
+	explicit Mat3(const Mat3<T2>& b);					// Constructor: conversion (explicit)
+	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Mat3<T>& operator =(const Mat3<T2>& b);		// Operator = (assignment/conversion)
 	bool operator ==(const Mat3<T>& b)const;			// Operator ==
 	bool operator !=(const Mat3<T>& b)const;			// Operator !=
@@ -185,6 +192,9 @@ public:
 	// Basic Operators
 	const Mat4<T>& operator =(const Mat4<T>& b);		// Operator = (assignment)
 	template <typename T2>
+	explicit Mat4(const Mat4<T2>& b);					// Constructor: conversion (explicit)
+	template <typename T2>
+		requires std::is_convertible_v<T2, T>
 	const Mat4<T>& operator =(const Mat4<T2>& b);		// Operator = (assignment/conversion)
 	bool operator ==(const Mat4<T>& b)const;			// Operator ==
 	bool operator !=(const Mat4<T>& b)const;			// Operator !=
@@ -399,6 +409,7 @@ const Mat2<T>& Mat2<T>::operator =(const Mat2<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Mat2<T>& Mat2<T>::operator =(const Mat2<T2>& b)
 {
 	for (unsigned int i = 0; i < 4; i++)
@@ -406,6 +417,17 @@ const Mat2<T>& Mat2<T>::operator =(const Mat2<T2>& b)
 		this->v[i] = T(b.v[i]);
 	}
 	return *this;
+}
+// Mat2
+// Constructor: conversion (explicit - also from types that convert only explicitly, e.g. dfloat -> float)
+template <typename T>
+template <typename T2>
+Mat2<T>::Mat2(const Mat2<T2>& b)
+{
+	for (unsigned int i = 0; i < 4; i++)
+	{
+		this->v[i] = T(b.v[i]);
+	}
 }
 // Mat3
 // Operator = (assignment)
@@ -419,6 +441,7 @@ const Mat3<T>& Mat3<T>::operator =(const Mat3<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Mat3<T>& Mat3<T>::operator =(const Mat3<T2>& b)
 {
 	for (unsigned int i = 0; i < 9; i++)
@@ -426,6 +449,17 @@ const Mat3<T>& Mat3<T>::operator =(const Mat3<T2>& b)
 		this->v[i] = T(b.v[i]);
 	}
 	return *this;
+}
+// Mat3
+// Constructor: conversion (explicit - also from types that convert only explicitly, e.g. dfloat -> float)
+template <typename T>
+template <typename T2>
+Mat3<T>::Mat3(const Mat3<T2>& b)
+{
+	for (unsigned int i = 0; i < 9; i++)
+	{
+		this->v[i] = T(b.v[i]);
+	}
 }
 // Mat4
 // Operator = (assignment)
@@ -439,6 +473,7 @@ const Mat4<T>& Mat4<T>::operator =(const Mat4<T>& b)
 // Operator = (assignment/conversion)
 template <typename T>
 template <typename T2>
+	requires std::is_convertible_v<T2, T>
 const Mat4<T>& Mat4<T>::operator =(const Mat4<T2>& b)
 {
 	for (unsigned int i = 0; i < 16; i++)
@@ -446,6 +481,17 @@ const Mat4<T>& Mat4<T>::operator =(const Mat4<T2>& b)
 		this->v[i] = T(b.v[i]);
 	}
 	return *this;
+}
+// Mat4
+// Constructor: conversion (explicit - also from types that convert only explicitly, e.g. dfloat -> float)
+template <typename T>
+template <typename T2>
+Mat4<T>::Mat4(const Mat4<T2>& b)
+{
+	for (unsigned int i = 0; i < 16; i++)
+	{
+		this->v[i] = T(b.v[i]);
+	}
 }
 
 // Mat2
@@ -1136,7 +1182,7 @@ void Mat3<T>::decomposeRotScale(Mat3<T>* rot, Mat3<T>* scale)const
 {
 	Vec3<T> scale_v;
 
-	decomposeTransfScale(rot, &scale_v);
+	decomposeRotScale(rot, &scale_v);
 
 	*scale = Mat3<T>::scale(scale_v);
 }
