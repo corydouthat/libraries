@@ -38,7 +38,7 @@ public:
 	// Constructors
 	Vec2() : x(0), y(0) {}													// Constructor: initialize all to zeros
 	template <typename sT>
-	Vec2(const sT& bx, const sT& by) : x((T)bx), y((T)by) {}					// Constructor: x, y
+	Vec2(const sT& bx, const sT& by) : x((T)bx), y((T)by) {}				// Constructor: x, y
 	Vec2(const Vec2<T>& b) = default;										// Constructor: copy (default, keeps Vec2 trivially copyable)
 	Vec2(const Vec3<T>& b) { memcpy(this, &b, sizeof(*this)); }				// Constructor: copy (downsize)
 	template <typename T2>
@@ -55,7 +55,7 @@ public:
 	Vec2<T> operator +(const Vec2<T>& b)const;								// Operator +
 	Vec2<T> operator -(const Vec2<T>& b)const;								// Operator -
 	Vec2<T> operator -()const;												// Operator - (inverse)
-	T operator %(const Vec2<T>& b)const;								// Cross Product Operator %
+	T operator %(const Vec2<T>& b)const;									// Cross Product Operator %
 	T operator *(const Vec2<T>& b)const;									// Dot Product Operator *
 	const Vec2<T>& operator +=(const Vec2<T>& b) { return *this = *this + b; }	// Operator +=
 	const Vec2<T>& operator -=(const Vec2<T>& b) { return *this = *this - b; }	// Operator -=
@@ -65,8 +65,9 @@ public:
 	const Vec2<T>& operator *=(T s) { return *this = *this * s; }			// Operator *= (scalar)
 	const Vec2<T>& operator /=(T s) { return *this = *this / s; }			// Operator /= (scalar)
 	// Other Member Functions
-	T len()const { return sqrt(x * x + y * y); }								// Length
-	T lenSq()const { return x * x + y * y; }									// Length squared
+	T len()const { return sqrt(x * x + y * y); }							// Length
+	T lenSq()const { return x * x + y * y; }								// Length squared
+	bool isZero()const { return x == 0 && y == 0; }							// Check if vector is zero
 	Vec2<T> norm()const { return lenSq() != 0 ? *this / len() : *this; }	// Get normalized vector
 	const Vec2<T>& normalize() { return lenSq() != 0 ? *this /= len() : *this; }	// Normalize vector
 	T angle()const { return atan2(y, x); }									// Angle of vector (from zero)
@@ -121,8 +122,9 @@ public:
 	const Vec3<T>& operator *=(T s) { return *this = *this * s; }			// Operator *= (scalar)
 	const Vec3<T>& operator /=(T s) { return *this = *this / s; }			// Operator /= (scalar)
 	// Other Member Functions
-	T len()const { return sqrt(x * x + y * y + z * z); }							// Length
-	T lenSq()const { return x * x + y * y + z * z; }								// Length squared
+	T len()const { return sqrt(x * x + y * y + z * z); }					// Length
+	T lenSq()const { return x * x + y * y + z * z; }						// Length squared
+	bool isZero()const { return x == 0 && y == 0 && z == 0; }				// Check if vector is zero
 	Vec3<T> norm()const { return lenSq() != 0 ? *this / len() : *this; }	// Get normalized vector
 	const Vec3<T>& normalize() { return lenSq() != 0 ? *this /= len() : *this; }// Normalize vector
 	T angle(const Vec3<T>& b)const;											// Angle between vectors
@@ -177,12 +179,13 @@ public:
 	const Vec4<T>& operator *=(T s) { return *this = *this * s; }			// Operator *= (scalar)
 	const Vec4<T>& operator /=(T s) { return *this = *this / s; }			// Operator /= (scalar)
 	// Other Member Functions
-	T len()const { return sqrt(x * x + y * y + z * z + w * w); }					// Length
-	T lenSq()const { return x * x + y * y + z * z + w * w; }						// Length squared
+	T len()const { return sqrt(x * x + y * y + z * z + w * w); }			// Length
+	T lenSq()const { return x * x + y * y + z * z + w * w; }				// Length squared
+	bool isZero()const { return x == 0 && y == 0 && z == 0 && w == 0; }		// Check if vector is zero
 	Vec4<T> norm()const { return lenSq() != 0 ? *this / len() : *this; }	// Get normalized vector
 	const Vec4<T>& normalize() { return lenSq() != 0 ? *this /= len() : *this; }	// Normalize vector
 	bool similar(const Vec4<T>& b, T margin = 0.01)const;					// Check if vectors are similar
-	Vec3<T> xyz() { return Vec3<T>(x, y, z); }									// Get XYZ components
+	Vec3<T> xyz() { return Vec3<T>(x, y, z); }								// Get XYZ components
 	const T* getData()const { return (const T*)(&v); }						// Get pointer to raw data
 	// Static Member Functions
 	static T dot(const Vec4<T>& a, const Vec4<T>& b) { return a * b; }		// Dot Product (static)
