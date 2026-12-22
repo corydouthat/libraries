@@ -1,0 +1,213 @@
+det_math - results (running record; each section is the latest state)
+====================================================================================================================
+Files: src/det_math.hpp (the functions; provisional names DetSin ...), tests/test_det_math.cpp (specials, identities,
+self-test, fingerprints, --accuracy, --exhaustive), tools/det_math_gen.py (every constant and coefficient),
+tools/det_math_expected.py (writes the fingerprints into the test), tools/det_math_xbuild.sh (the compiler matrix),
+tools/run_on_phone.sh (the arm64 builds on an Android phone).
+
+STATUS
+  done:     all functions, float and double: DetSin DetCos DetSinCos DetTan DetAtan DetAtan2 DetAsin DetAcos DetExp
+            DetLog DetPow DetCbrt; constexpr (static_assert table); DetMathSelfTest(); tests; compiler matrix on x86-64
+  done too: benchmarks (PC), whole-simulation timing (PC, like for like), call counts, exhaustive float (all one-argument functions)
+  not yet:  phone - no adb device was listed, so nothing ran on arm64 (builds and tools/run_on_phone.sh are ready);
+            MSVC (not available here)
+  next:     the number types dfloat / ddouble on top of these kernels: src/det_types.hpp, docs/det_types.txt
+            (2026-11-29: phone checked again - still no adb device listed, kernels still not run on arm64)
+
+ACCURACY (tests/test_det_math.cpp --accuracy, GCC 16 -O2, x86-64)
+  Reference: float - the C library's (glibc 2.42) double function of the float input, rounded to float; where that
+  double is within 2 double ulp of a float rounding boundary the __float128 (libquadmath) value decides. double -
+  libquadmath (113-bit significand, ~1 quad ulp): 60 bits beyond double, so the measured ulp error is exact to ~2^-55
+  and "correctly rounded" is decided exactly except in cases closer than 2^-112 to a midpoint.
+  Sweeps (5x the fingerprint sweeps): uniform [-pi, pi], [-100, 100]; log-uniform magnitudes; near multiples of pi/4
+  (|k| < 10^6, +-4 ulp); random bit patterns; subnormals; near 1; [-1, 1]; exp's whole range; Payne-Hanek range
+  (2^19 .. 2^1023); atan2: disc, log-log (2^-60..2^60 and the whole range), near diagonals / axes; pow: x in (0, 10]
+  y in [-10, 10], x near 1 with large y, results up to overflow / underflow, negative x with integer y, small
+  integers, random bits.
+
+  function   float: max ulp  correctly rounded      double: max ulp  correctly rounded   (points)
+  sin        0.500           100 %                  0.808            98.21 %             2.85 M
+  cos        0.500           100 %                  0.840            98.31 %             2.85 M
+  sincos     0.500           100 %                  0.835            98.35 %             0.85 M
+  tan        0.500           100 %                  0.709            97.82 %             2.85 M
+  atan       0.500           100 %                  0.544            99.934 %            3.5 M
+  atan2      0.500           100 %                  0.576            99.936 %            3.5 M
+  asin       0.500           100 %                  0.628            99.28 %             3.0 M
+  acos       0.500           100 %                  0.631            99.66 %             3.0 M
+  exp        0.500           100 %                  0.747 (*)        99.560 %            3.0 M
+  log        0.500           100 %                  0.500            99.99991 %          3.5 M
+  pow        0.500           99.9958 % (152 not)    0.745 (*)        99.487 %            3.6 M
+  cbrt       0.500           100 %                  0.500            100 %               2.5 M
+  (*) the worst cases are subnormal results (the result rounded twice: to 53 bits, then to the subnormal's
+  precision); below 1 ulp still.
+  Float: computed in double (relative error 2^-45 .. 2^-60 before the one rounding), so non-correctly-rounded results
+  are rare: none seen in the sweeps except powf (152 of 3.6 M, all within 0.5 + 2^-20 ulp).
+  Double: sin / cos / sincos have the largest error (0.84): the polynomial tail r^3 S(r^2) is evaluated in double
+  (~0.3 ulp) plus the final rounding; tan uses a more accurate kernel (leading terms as double-doubles) and a corrected
+  division. Huge arguments are exact to ~2^-66 relative (Payne-Hanek, 128-bit fraction).
+
+FINGERPRINTS (tools/det_math_xbuild.sh: test_det_math's hash of every function's output bits over fixed sweeps,
+26 per-function hashes + ALL; the inputs are made from integers so they are the same everywhere)
+  Expected ALL: float 899a184ab63d4cb8, double 2e7ac1240cce93fb (per function: tests/test_det_math.cpp EXPECTED)
+  build                                            flags                                         result
+  gcc 16 (glibc, libstdc++)                        -O0 / -O2 / -O3 -ffp-contract=off             SAME (all 26)
+  gcc                                              -O3 -mfma -ffp-contract=off                   SAME
+  gcc                                              -O3 -march=native (FMA, AVX2) -ffp-contract=off  SAME
+  gcc  WITHOUT -ffp-contract=off                   -O2; -O3 -mfma; -march=native -ffp-contract=fast  SAME (the
+       header's #pragma GCC optimize("fp-contract=off") holds; the test's own code had 14 vfmadd, the kernels none)
+  clang 21 NDK, x86-64 glibc                       -O0 / -O3 -ffp-contract=off                   SAME
+  clang x86-64 glibc                               -O3 -mfma -ffp-contract=off                   SAME
+  clang x86-64 glibc  default contraction (on)     -O3 -mfma                                     SAME (pragma)
+  clang x86-64 glibc  -ffp-contract=fast           -O3 -mfma                                     DIFFERENT: 11 of 26
+       (all double), self-test FAIL - clang ignores the pragma under =fast; DetMathSelfTest() catches it
+  clang 21, x86-64 bionic + libc++ (static)        -O0 / -O3 -ffp-contract=off, -O3 -march=native SAME
+  clang 21, arm64 bionic (phone)                   -O0 / -O3 (=off, default, =fast)              NOT RUN (no device)
+
+CONSTEXPR
+  Every function is constexpr (C++20): std::bit_cast for bits, integer Payne-Hanek, and at compile time a
+  digit-by-digit correctly rounded square root (DetSqrtExact; at run time std::sqrt - both IEEE correctly rounded,
+  checked equal on 1 M inputs by the test). The header's static_assert compares 24 float + 24 double results with
+  expected bits (DET_MATH_CHECKS_F / _D) during compilation, on every compiler - compile-time evaluation never
+  contracts, so it is the platform-independent truth. DetMathSelfTest() runs the same table at run time through
+  volatile inputs. No run-time cost: constexpr only allows compile-time use.
+
+WINDOWS / MSVC (not run here - what to run, what to expect)
+  Developer Command Prompt for VS 2022 (x64), from the libraries folder:
+    cl /std:c++20 /O2 /EHsc /fp:precise /I src tests\test_det_math.cpp /Fe:test_det_math.exe
+    test_det_math.exe
+  Expected: "Self-test: PASS", every "FP ..." line SAME, "FP ALL float 899a184ab63d4cb8" and
+  "FP ALL double 2e7ac1240cce93fb", "PASSED: 0 failures". Also worth running (each must print the same):
+    cl ... /O2 /arch:AVX2          (FMA available; /fp:precise must not contract)
+    cl ... /O2 /arch:AVX2 /fp:contract   (the header's #pragma fp_contract(off) should keep it SAME)
+    cl ... /Od                     (debug)
+    clang-cl ... /O2               (clang-cl takes the clang branch of the header)
+  /fp:fast must fail to compile (#error, _M_FP_FAST). Or with CMake: cmake -S . -B build && cmake --build build
+  --config Release && build\Release\test_det_math.exe (the test is only defined when libraries is the top-level
+  project). Benchmark: cl /std:c++20 /O2 /EHsc /I src tests\bench_det_math.cpp (no sincos row: MSVC has none).
+  What could differ under MSVC, and what the header does about it:
+    - contraction: VS 2022's /fp:precise does not contract (VS 2019 and /fp:contract could); the header sets
+      #pragma fp_contract(off) at file scope - it stays off for the rest of that translation unit (MSVC cannot
+      push / pop it) - and float_control(precise, on, push) / pop around the functions.
+    - /fp:fast: refused (#error). /fp:strict: same results (only exception semantics change).
+    - sqrt: std::sqrt -> sqrtsd (inline or the CRT's) - correctly rounded either way.
+    - x87: 32-bit builds without SSE2 are refused (#error); x64 always uses SSE2.
+    - constexpr: MSVC evaluates the static_assert table itself - a failure there would point at its constant
+      evaluator, not at run-time code.
+    - intrinsics: none used; no libm call except sqrt, so the CRT's own sin / cos / atan2 never enter.
+
+EXHAUSTIVE (every one of the 2^32 float inputs, test_det_math --exhaustive)
+  function  max ulp  not correctly rounded (of 4294967296)
+  sin       0.500    72
+  cos       0.500    44
+  tan       0.500    106
+  atan      0.500    2
+  asin      0.500    0
+  acos      0.500    2
+  exp       0.500    20
+  log       0.500    5
+  cbrt      0.500    0
+  (DetSinCos is the same code as sin / cos. atan2 and pow have two arguments: sweeps only.)
+
+BENCHMARK (tests/bench_det_math.cpp, ns per call, median of 9; Intel i3-8109U 3.0 GHz, Linux; -O3 -ffp-contract=off)
+  Columns: platform float, ours float, ratio, platform double, ours double, ratio. "sin+cos": two platform calls
+  (GCC fuses them into one sincosf call by itself) vs DetSinCos; "sincos(libm)": the C library's sincosf / sincos.
+  GCC 16, glibc 2.42:
+  function     inputs           libm f   det f  ratio    libm d   det d  ratio
+  sin          [-pi,pi]           7.12   11.22  1.58x     14.14   18.71  1.32x
+  cos          [-pi,pi]           6.67   11.30  1.70x     13.82   18.61  1.35x
+  sin+cos      [-pi,pi]           7.67   13.30  1.73x     18.15   19.88  1.10x
+  sincos(libm) [-pi,pi]           7.44   13.31  1.79x     18.09   19.85  1.10x
+  tan          [-pi,pi]           9.66   11.47  1.19x     15.47   40.14  2.59x
+  sin          [-100,100]         7.80   11.22  1.44x     17.73   20.45  1.15x
+  cos          [-100,100]         8.19   11.30  1.38x     18.46   20.24  1.10x
+  sin+cos      [-100,100]         6.75   13.29  1.97x     22.83   21.28  0.93x
+  sincos(libm) [-100,100]         6.70   13.32  1.99x     22.80   21.21  0.93x
+  tan          [-100,100]         9.65   10.98  1.14x     21.11   43.28  2.05x
+  atan2        disc r=10         14.30   15.32  1.07x     26.06   26.22  1.01x
+  atan         [-10,10]           8.83   13.24  1.50x     11.21   21.99  1.96x
+  asin         [-1,1]             8.44   16.19  1.92x     13.77   13.58  0.99x
+  acos         [-1,1]             8.31   16.63  2.00x     14.12   14.52  1.03x
+  exp          [-10,10]           3.10    6.35  2.05x      6.49   10.20  1.57x
+  log          2^-10..2^10        3.92    9.83  2.51x      4.89   24.48  5.01x
+  pow          x .1..10 y +-4     7.44   35.59  4.78x     16.64   62.15  3.73x
+  cbrt         [-1000,1000]       6.60    9.58  1.45x     17.80   19.14  1.08x
+  clang 21 (NDK), glibc:
+  function     inputs           libm f   det f  ratio    libm d   det d  ratio
+  sin          [-pi,pi]           6.25   11.72  1.87x     12.61   19.31  1.53x
+  cos          [-pi,pi]           5.23   11.77  2.25x     12.64   18.89  1.49x
+  sin+cos      [-pi,pi]          11.96   13.51  1.13x     24.57   20.45  0.83x
+  sincos(libm) [-pi,pi]           7.65   13.48  1.76x     17.98   20.37  1.13x
+  tan          [-pi,pi]           9.61   12.31  1.28x     15.06   39.17  2.60x
+  sin          [-100,100]         7.24   11.70  1.62x     16.98   21.29  1.25x
+  cos          [-100,100]         7.60   11.70  1.54x     17.36   21.00  1.21x
+  sin+cos      [-100,100]        12.71   13.49  1.06x     32.83   22.18  0.68x
+  sincos(libm) [-100,100]         6.82   13.53  1.98x     22.98   22.13  0.96x
+  tan          [-100,100]         9.59   12.25  1.28x     20.60   41.07  1.99x
+  atan2        disc r=10         14.32   23.96  1.67x     25.79   32.40  1.26x
+  atan         [-10,10]           8.74   14.04  1.61x     10.68   30.69  2.87x
+  asin         [-1,1]             8.26   15.02  1.82x     13.35   14.93  1.12x
+  acos         [-1,1]             8.13   15.90  1.96x     14.18   13.98  0.99x
+  exp          [-10,10]           3.12    6.61  2.12x      6.18   10.93  1.77x
+  log          2^-10..2^10        3.92   10.71  2.73x      5.08   30.31  5.97x
+  pow          x .1..10 y +-4     7.73   35.65  4.61x     16.54   68.08  4.12x
+  cbrt         [-1000,1000]       6.54   11.75  1.80x     17.69   21.36  1.21x
+  clang 21 (NDK), bionic x86-64 (Android's C library, static):
+  function     inputs           libm f   det f  ratio    libm d   det d  ratio
+  sin          [-pi,pi]          12.02   11.71  0.97x      9.58   19.33  2.02x
+  cos          [-pi,pi]          13.01   11.72  0.90x     10.85   18.70  1.72x
+  sin+cos      [-pi,pi]          14.17   13.48  0.95x     14.06   20.48  1.46x
+  sincos(libm) [-pi,pi]          14.96   13.51  0.90x     14.85   20.38  1.37x
+  tan          [-pi,pi]           7.74   12.17  1.57x     17.01   38.94  2.29x
+  sin          [-100,100]        15.67   11.76  0.75x     17.64   21.34  1.21x
+  cos          [-100,100]        15.52   11.72  0.76x     16.52   21.00  1.27x
+  sin+cos      [-100,100]        15.76   13.51  0.86x     19.17   22.17  1.16x
+  sincos(libm) [-100,100]        16.54   13.56  0.82x     19.38   22.17  1.14x
+  tan          [-100,100]        17.00   12.18  0.72x     19.36   40.90  2.11x
+  atan2        disc r=10         23.25   23.81  1.02x     29.29   31.95  1.09x
+  atan         [-10,10]           8.69   14.88  1.71x     11.54   29.82  2.58x
+  asin         [-1,1]             7.87   16.25  2.06x     10.42   14.63  1.40x
+  acos         [-1,1]             7.21   15.66  2.17x      8.88   15.39  1.73x
+  exp          [-10,10]           4.00    6.62  1.65x      5.01   10.96  2.19x
+  log          2^-10..2^10        4.98    4.23  0.85x      6.13   13.91  2.27x
+  pow          x .1..10 y +-4    10.81   34.98  3.24x     28.09   68.28  2.43x
+  cbrt         [-1000,1000]       6.04   11.15  1.85x      8.45   20.49  2.42x
+  Phone (arm64): not run (no device).
+  Reading: float sin / cos / sincos cost ~11-13 ns against glibc's 7 (1.5-1.8x) and are FASTER than bionic's (0.8x);
+  atan2f is at par (1.0-1.1x with GCC, 1.7x with clang - clang compiles the octant selection less well); float exp /
+  log / asin / acos ~2x; float pow ~4.5x (pow's dd-free log + exp, still 36 ns); double sin / cos 1.1-1.5x, double
+  log 5x and pow 3.7x (double-double arithmetic for < 0.75 ulp), double tan / atan ~2-2.6x.
+
+WHOLE SIMULATION (Planet Tanks test_netgame --replay, GCC -O3 as tools/xbuild/build.sh gcc; 9000 steps each)
+  Shim tools/det_math_shim.cpp (a copy of the scratch shim) linked into the game: the C library's sinf / cosf /
+  sincosf / atan2f / expf / logf / powf / cbrt / sin / cos / sincos / pow ... symbols replaced.
+  1) Our functions INSTEAD of the platform's (not like for like: the matches part from step 0-100, see below):
+     recording   platform   ours      (median of 3)
+     fc_pp_hit   2.487 s    1.596 s   the matches differ from step 100 (different debris / pixels: other work)
+     tw_pp_hit   11.060 s   11.127 s  differ from step 0                                   (+0.6 %)
+     fl_pp       5.279 s    1.725 s   differ from step 0 (other work)
+     tow_pp      6.828 s    6.847 s   differ from step 90                                  (+0.3 %)
+     fm_pp       3.022 s    3.212 s   differ from step 90                                  (+6 %)
+     All run the full 9000 steps (scripted, no AI; none ends early), but a different match is a different workload
+     (fc and fl: 35 % and 67 % less time) - these totals do not measure the maths.
+  2) LIKE FOR LIKE: a build that calls the platform function AND ours on every call and returns the platform's
+     (the same match, bit for bit - checked: every HASH line identical to the plain build), median of 5:
+     recording   platform   platform + ours
+     fc_pp_hit   2.495 s    2.499 s
+     tw_pp_hit   11.077 s   11.054 s
+     fl_pp       5.275 s    5.280 s
+     tow_pp      6.836 s    6.834 s
+     fm_pp       3.010 s    3.025 s
+     total       28.693 s   28.692 s   -> the whole cost of our functions is below the run-to-run noise (~0.3 %)
+  3) Call counts (counting shim, platform maths, 9000 steps): per step
+     fc_pp_hit  sincosf 26.1  atan2f 6.6  powf 6.7  pow 1.43  sincos 1.1  cbrt 1.0  expf 0.09  (others ~0)
+     tw_pp_hit  sincosf 27.5  atan2f 6.9  powf 4.0  pow 1.43  sincos 1.8  cbrt 1.0
+     fl_pp      sincosf 13.6  atan2f 4.2  powf 6.8  pow 1.43  sincos 2.7  cbrt 1.0  expf 0.37
+     tow_pp     sincosf 4.7   atan2f 9.0  powf 3.5  pow 1.43  sincos 0.4  cbrt 1.0
+     fm_pp      sincosf 8.1   atan2f 9.5  powf 7.0  pow 1.43  sincos 0.5  cbrt 1.0  expf 0.40
+     x ns per call (GCC table): fc_pp_hit ~0.82 us of maths per step with ours vs ~0.40 us with glibc, against a
+     step of 277 us (2.495 s / 9000): ours 0.29 % of the step, +0.15 % over glibc. tw_pp_hit (1.23 ms / step):
+     ours ~0.07 %. fm_pp: ~0.62 us ours vs ~0.30 us glibc on 334 us: 0.19 %, +0.10 %.
+  Answer for the PC: negligible - about 0.1-0.2 % of a step more than glibc, below what replays can resolve.
+  Phone: not measured (no device). Expectation only: bionic arm64's float functions are of a similar speed to ours
+  on x86-64 bionic (ours were faster than bionic's sinf / cosf there), so also negligible - to be confirmed with
+  tools/run_on_phone.sh SERIAL (bench) and a shim build for clang-bionic-arm64.
